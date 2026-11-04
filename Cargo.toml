@@ -1,0 +1,25 @@
+[package]
+name = "rust-photo-editor"
+version = "0.1.0"
+description = "A cross-platform photo editor written in Rust"
+license = "MIT"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.37", features = ["glow"] }
+image = "0.25"
+rayon = "1.12.0"
+rfd = "0.17"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Image maths is painfully slow unoptimised; keep dependencies fast even in debug builds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1

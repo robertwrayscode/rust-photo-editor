@@ -1,0 +1,78 @@
+# Rust Photo Editor
+
+A fast, layer-based photo editor for **Windows, macOS and Linux**, written in Rust.
+The goal is Photoshop-class editing in a small, free, native app, plus some ideas that make everyday editing quicker.
+
+![Screenshot: before/after split view](docs/screenshot.png)
+
+## Download
+
+Every push to `main` builds the app for all three systems. Open the **Actions** tab, pick the latest
+"Build" run and download the file for your system. Tagged versions (`v0.1.0`, …) also appear under **Releases**.
+
+## Build it yourself
+
+1. Install Rust from <https://rustup.rs>.
+2. On Linux, also install: `sudo apt install libxkbcommon-dev libwayland-dev libgl1-mesa-dev`.
+3. Run:
+
+```sh
+cargo run --release              # start with a blank canvas
+cargo run --release -- photo.jpg # open a photo straight away
+```
+
+## What it can do (milestone 1)
+
+| Area | Features |
+| --- | --- |
+| Files | Open PNG, JPEG, WebP, TIFF, GIF, BMP, TGA, ICO, QOI, PNM, HDR, EXR. Export PNG, JPEG (quality slider), WebP, TIFF, BMP, TGA, QOI. Native `.rpe` project files keep layers. Drag and drop to open. |
+| Layers | Unlimited layers, 14 blend modes (Multiply, Screen, Overlay, Soft Light, Color Dodge…), opacity, show/hide, lock transparency, rename, reorder, duplicate, merge down, flatten, open image as layer. |
+| Selections | Rectangle, ellipse, magic wand (tolerance, contiguous), select all, deselect, invert. Painting, fills and filters stay inside the selection. |
+| Tools | Brush, pencil, eraser, clone stamp, dodge, burn, smudge, paint bucket, gradient, rectangle and ellipse shapes, eyedropper, move layer, crop (with rule-of-thirds guides), hand. |
+| Adjustments | Brightness/contrast, levels, exposure, hue/saturation, vibrance, temperature/tint, threshold, posterize, invert, black & white, sepia, auto levels. Live preview. |
+| Filters | Gaussian blur, unsharp mask, add noise, pixelate, vignette, find edges, emboss. |
+| Image | Resize (Lanczos), crop, rotate 90/180, flip. |
+| Workflow | Undo/redo (Ctrl+Z / Ctrl+Shift+Z), clickable History panel, live histogram, zoom to cursor, pan, pixel readout. |
+
+### New ideas beyond Photoshop
+
+- **Before/After split view**: drag a divider across the photo to compare your edit with the original.
+- **One-click Auto Enhance** (Ctrl+Shift+A): fixes levels, lifts muted colours and sharpens slightly.
+- **Command palette** (Ctrl+K): type any command ("blur", "levels", "crop") instead of hunting through menus.
+- **Unsaved-changes guard** and a single-file layered project format.
+
+See [ROADMAP.md](ROADMAP.md) for what's next.
+
+## Keyboard shortcuts
+
+| Key | Action | Key | Action |
+| --- | --- | --- | --- |
+| V | Move | B | Brush |
+| M | Rectangle select | N | Pencil |
+| W | Magic wand | E | Eraser |
+| C | Crop (Enter to apply) | S | Clone stamp (Alt+click source) |
+| G | Paint bucket | O | Dodge |
+| U | Rectangle shape | R | Smudge |
+| I | Eyedropper | H / Space | Pan |
+| [ / ] | Brush smaller / bigger | X / D | Swap / reset colours |
+| Ctrl+L | Levels | Ctrl+U | Hue/Saturation |
+| Ctrl+B | Brightness/Contrast | Ctrl+I | Invert |
+| Ctrl+J | Duplicate layer | Ctrl+E | Merge down |
+| Ctrl+A / Ctrl+D | Select all / deselect | Ctrl+Shift+I | Invert selection |
+| Ctrl+0 / Ctrl+1 | Fit / 100% | Mouse wheel | Zoom at cursor |
+
+(On a Mac use ⌘ instead of Ctrl.)
+
+## How the code is organised
+
+| File | What it does |
+| --- | --- |
+| `src/document.rs` | Document, layers, selection mask, whole-image transforms |
+| `src/blend.rs` | Blend modes and compositing |
+| `src/adjust.rs` | Adjustments and filters (pure functions, multi-threaded) |
+| `src/tools.rs` | Brush engine, fill, gradient, shapes, magic wand |
+| `src/history.rs` | Undo/redo |
+| `src/io.rs` | Image formats and the `.rpe` project format |
+| `src/app.rs` | The user interface (egui) |
+
+The engine (`src/lib.rs` and everything except `app.rs`/`main.rs`) has no GUI code and is covered by unit tests: `cargo test`.
