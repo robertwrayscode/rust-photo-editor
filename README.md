@@ -78,6 +78,7 @@ cargo run --release -- photo.jpg # open a photo straight away
 
 - **Ebsen effect** (tilt to paint): paint with your finger, then tilt the phone and the wet paint drips and runs a long way downhill. Rainbow paint and 💥 Splash included.
 - **Hollis effect**: drops a random splat of paint (random colour, place and shape) on the photo. Tap again for another.
+- **Terrell effect**: repaints the photo as a loose abstract painting: soft overlapping washes of colour on white paper, paint drips and wobbly black ink lines tracing the shapes. Sliders for how wild and how much ink, painting colours or the photo's own, and 🎲 to paint it again.
 - **Renner effect**: nails randomly coloured, painted wooden planks across the photo (grain, knots, shadows and nail heads). Choose which way they run (across, up and down, either diagonal or mixed), how thick they are, how many, and how old (faded, chipped paint, cracks, grime and rusty nails).
 - **Shake to remix**: shake the phone (or tap 🎲 Remix) for a random wild style with a silly name. Each shake swaps it for a new one.
 - **Talk to edit**: say (or type) things like "make it moodier", "add sunset colors" or "brighter and a bit warmer".

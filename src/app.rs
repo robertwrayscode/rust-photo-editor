@@ -194,6 +194,7 @@ enum Action {
     Ghost,
     Hollis,
     Planks,
+    Terrell,
 }
 
 fn adjustment_presets() -> Vec<Adjustment> {
@@ -287,6 +288,7 @@ impl Action {
             Action::TiltPaint => "🎨 Ebsen Effect (Tilt-to-Paint Drips)".into(),
             Action::Hollis => "🟣 Hollis Effect (Random Paint Spot)".into(),
             Action::Planks => "🪵 Renner Effect (Wooden Planks)".into(),
+            Action::Terrell => "🖌 Terrell Effect (Loose Painting)".into(),
             Action::ShakeRemix => "🎲 Shake to Remix".into(),
             Action::TalkEdit => "🗣 Talk to Edit…".into(),
             Action::PhotoMusic => "🎵 Photo to Music…".into(),

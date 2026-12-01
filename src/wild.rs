@@ -1348,6 +1348,231 @@ pub fn planks(img: &RgbaImage, seed: u32, style: PlankStyle) -> RgbaImage {
     out
 }
 
+// ===================================================================== Terrell effect (loose painting)
+
+/// Settings for the Terrell effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerrellStyle {
+    /// 0 = still looks like the photo .. 1 = pure abstract painting.
+    pub wild: f32,
+    /// 0 = no black ink lines .. 1 = lots of them.
+    pub ink: f32,
+    /// Use warm painting colours (coral, red, yellow, pale blue) instead of the photo's own.
+    pub painting_colors: bool,
+}
+
+impl Default for TerrellStyle {
+    fn default() -> Self {
+        TerrellStyle { wild: 0.5, ink: 0.5, painting_colors: true }
+    }
+}
+
+const TERRELL_PALETTE: [[f32; 3]; 9] = [
+    [238.0, 120.0, 100.0], // coral
+    [205.0, 48.0, 38.0],   // red
+    [244.0, 208.0, 92.0],  // yellow
+    [150.0, 180.0, 212.0], // pale blue
+    [228.0, 108.0, 160.0], // pink
+    [196.0, 160.0, 96.0],  // ochre
+    [140.0, 140.0, 150.0], // grey
+    [242.0, 236.0, 226.0], // paper white
+    [70.0, 70.0, 80.0],    // charcoal
+];
+
+/// The painting colour closest to `c` (by brightness and hue, so the picture still reads).
+fn terrell_color(c: [f32; 3]) -> [f32; 3] {
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let l = lum(c);
+    let mut best = (f32::MAX, TERRELL_PALETTE[0]);
+    for p in TERRELL_PALETTE {
+        let dl = (lum(p) - l) * 1.4;
+        let d: f32 = (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>() + dl * dl;
+        if d < best.0 {
+            best = (d, p);
+        }
+    }
+    best.1
+}
+
+/// One watercolour patch: an irregular blob, see-through, darker at its edges.
+#[allow(clippy::too_many_arguments)]
+fn wash(img: &mut RgbaImage, cx: f32, cy: f32, rx: f32, ry: f32, color: [f32; 3], opacity: f32, seed: f32, rim: bool) {
+    let (w, h) = img.dimensions();
+    let r = rx.max(ry) * 1.3;
+    let Some(rect) = Rect::from_corners((cx - r, cy - r), (cx + r, cy + r), w, h) else { return };
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let (dx, dy) = ((x as f32 - cx) / rx, (y as f32 - cy) / ry);
+            let d = (dx * dx + dy * dy).sqrt();
+            let a = dy.atan2(dx);
+            let edge = 0.75 + 0.45 * noise2(a.cos() * 1.8 + seed, a.sin() * 1.8 + seed, seed) + 0.1 * noise2(x as f32 / 9.0, y as f32 / 9.0, seed);
+            if d > edge {
+                continue;
+            }
+            let inside = ((edge - d) / 0.12).min(1.0);
+            // Pigment pools at the rim of a wash.
+            let rim = if rim && edge - d < 0.06 { 0.88 } else { 1.0 };
+            let blotch = 0.8 + 0.4 * noise2(x as f32 / 14.0, y as f32 / 14.0, seed + 5.0);
+            let k = (opacity * inside * blotch).min(1.0);
+            let p = img.get_pixel_mut(x, y);
+            for c in 0..3 {
+                p[c] = (p[c] as f32 * (1.0 - k) + color[c] * rim * k).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// A wobbly ink line through `pts` (tapered at both ends).
+fn ink_line(img: &mut RgbaImage, pts: &[(f32, f32)], width: f32, opacity: f32) {
+    let n = pts.len().max(2) as f32;
+    for (i, w2) in pts.windows(2).enumerate() {
+        let ((x0, y0), (x1, y1)) = (w2[0], w2[1]);
+        let t = i as f32 / n;
+        let taper = (t * 6.0).min(1.0).min((1.0 - t) * 6.0).max(0.25);
+        let steps = (((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt() / 0.7).ceil().max(1.0) as usize;
+        for s in 0..steps {
+            let k = s as f32 / steps as f32;
+            blob(img, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, width * taper, [28, 30, 38], opacity);
+        }
+    }
+}
+
+/// The Terrell effect: the photo re-painted as a loose, abstract painting:
+/// soft overlapping washes of colour on white paper, paint running down in drips,
+/// and wobbly black ink lines loosely tracing the shapes. Same seed, same painting.
+pub fn terrell(img: &RgbaImage, seed: u32, style: TerrellStyle) -> RgbaImage {
+    let (ow, oh) = img.dimensions();
+    let k = (900.0 / ow.max(oh) as f32).min(1.0);
+    let (w, h) = (((ow as f32 * k) as u32).max(8), ((oh as f32 * k) as u32).max(8));
+    let base = imageops::resize(img, w, h, imageops::FilterType::Triangle);
+    let size = w.min(h) as f32;
+    let wild = style.wild.clamp(0.0, 1.0);
+    let mut rng = Rng::new(seed as u64 * 41 + 3);
+    let soft = fun::soft_blur(&base, size / 90.0 * (0.6 + wild * 1.4));
+    let colour_at = |x: f32, y: f32| {
+        let p = soft.get_pixel((x.max(0.0) as u32).min(w - 1), (y.max(0.0) as u32).min(h - 1));
+        let c = [p[0] as f32, p[1] as f32, p[2] as f32];
+        if style.painting_colors {
+            let t = terrell_color(c);
+            [0, 1, 2].map(|i| t[i] * 0.8 + c[i] * 0.2)
+        } else {
+            // The photo's colours, a little brighter and bolder, like paint.
+            let grey = (c[0] + c[1] + c[2]) / 3.0;
+            [0, 1, 2].map(|i| (grey + (c[i] - grey) * 1.4 + 18.0).clamp(0.0, 255.0))
+        }
+    };
+    // Paper, with a ghost of the photo showing through when it's not too wild.
+    let mut out = RgbaImage::from_fn(w, h, |x, y| {
+        let n = noise2(x as f32 / 3.0, y as f32 / 3.0, 1.0) * 10.0;
+        let p = soft.get_pixel(x, y);
+        let keep = (1.0 - wild) * 0.45;
+        Rgba([0, 1, 2, 3].map(|c| if c == 3 { 255 } else { (244.0 - n + (p[c] as f32 - 244.0) * keep) as u8 }))
+    });
+    // Washes: big loose ones first, then smaller, more detailed ones.
+    let count = (90.0 + 160.0 * (1.0 - wild * 0.5)) as usize;
+    let mut drips = Vec::new();
+    for i in 0..count {
+        let t = i as f32 / count as f32;
+        let r = size * (0.16 - 0.12 * t) * (0.6 + 0.8 * wild) * rng.range(0.6, 1.3);
+        let (x, y) = (rng.f() * w as f32, rng.f() * h as f32);
+        // Wild paintings smear colours around a bit.
+        let (sx, sy) = (x + rng.range(-1.0, 1.0) * r * wild, y + rng.range(-1.0, 1.0) * r * wild);
+        let c = colour_at(sx, sy);
+        let opacity = rng.range(0.25, 0.6) + 0.2 * t;
+        let rim = rng.f() < 0.3;
+        wash(&mut out, x, y, r * rng.range(0.7, 1.3), r * rng.range(0.6, 1.2), c, opacity, rng.range(0.0, 50.0), rim);
+        // Some washes are so wet they run.
+        // (Not pale ones: white drips just look like scratches.)
+        let pale = c.iter().all(|v| *v > 200.0);
+        if !pale && rng.f() < 0.07 + 0.1 * wild {
+            for _ in 0..1 + rng.below(2) {
+                let dx = rng.range(-0.7, 0.7) * r;
+                let mut d = Drip::new(x + dx, y + r * 0.6, c.map(|v| v as u8), (size * rng.range(0.006, 0.013)).max(1.0), rng.next_u64() as u32);
+                d.paint = rng.range(0.08, 0.3);
+                drips.push(d);
+            }
+        }
+    }
+    // Let the drips run straight down.
+    let mut drip_layer = RgbaImage::new(w, h);
+    for i in 0..90 {
+        step_drips(&mut drips, &mut drip_layer, (0.0, 1.0), 1.0 / 30.0, i as f32 / 30.0);
+    }
+    for (p, q) in out.pixels_mut().zip(drip_layer.pixels()) {
+        crate::tools::paint_over(p, Rgba([q[0], q[1], q[2], 255]), q[3] as f32 / 255.0 * 0.8, false);
+    }
+    // Ink: trace strong edges of the photo with wandering black lines.
+    let ink = style.ink.clamp(0.0, 1.0);
+    if ink > 0.0 {
+        let lum = imageops::blur(&imageops::grayscale(&base), (size / 150.0).max(1.0));
+        let g = |x: i32, y: i32| lum.get_pixel(x.clamp(0, w as i32 - 1) as u32, y.clamp(0, h as i32 - 1) as u32)[0] as f32;
+        let grad = |x: f32, y: f32| {
+            let (xi, yi) = (x as i32, y as i32);
+            (g(xi + 2, yi) - g(xi - 2, yi), g(xi, yi + 2) - g(xi, yi - 2))
+        };
+        let width = (size / 260.0).max(1.0);
+        let strokes = (ink * 45.0) as usize;
+        let mut made = 0;
+        let mut tries = 0;
+        while made < strokes && tries < strokes * 40 {
+            tries += 1;
+            let (x, y) = (rng.f() * w as f32, rng.f() * h as f32);
+            let (gx, gy) = grad(x, y);
+            if gx.hypot(gy) < 18.0 {
+                continue;
+            }
+            made += 1;
+            let len = size * rng.range(0.12, 0.45);
+            let mut pts = vec![(x, y)];
+            let (mut px, mut py) = (x, y);
+            let mut dir = (-gy, gx);
+            let step = 3.0;
+            let mut wander = 0.0f32;
+            let mut travelled = 0.0;
+            while travelled < len {
+                let (gx, gy) = grad(px, py);
+                let m = gx.hypot(gy);
+                let mut t = if m > 4.0 { (-gy / m, gx / m) } else { dir };
+                if t.0 * dir.0 + t.1 * dir.1 < 0.0 {
+                    t = (-t.0, -t.1);
+                }
+                wander += rng.range(-0.25, 0.25);
+                wander *= 0.9;
+                let (c, s) = (wander.cos(), wander.sin());
+                let nd = (t.0 * c - t.1 * s, t.0 * s + t.1 * c);
+                let l = nd.0.hypot(nd.1).max(1e-3);
+                dir = ((dir.0 * 0.6 + nd.0 / l * 0.4), (dir.1 * 0.6 + nd.1 / l * 0.4));
+                let dl = dir.0.hypot(dir.1).max(1e-3);
+                dir = (dir.0 / dl, dir.1 / dl);
+                px += dir.0 * step;
+                py += dir.1 * step;
+                travelled += step;
+                if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
+                    break;
+                }
+                pts.push((px, py));
+            }
+            ink_line(&mut out, &pts, width * rng.range(0.8, 1.5), 0.85);
+        }
+        // A few free, loopy scribbles.
+        for _ in 0..(ink * 6.0) as usize {
+            let (cx, cy) = (rng.f() * w as f32, rng.f() * h as f32);
+            let r = size * rng.range(0.04, 0.12);
+            let start = rng.range(0.0, std::f32::consts::TAU);
+            let sweep = rng.range(3.5, 6.0);
+            let pts: Vec<(f32, f32)> = (0..60)
+                .map(|i| {
+                    let a = start + sweep * i as f32 / 59.0;
+                    let rr = r * (1.0 + 0.25 * (a * 2.3).sin() + rng.range(-0.04, 0.04));
+                    (cx + a.cos() * rr, cy + a.sin() * rr * 0.8)
+                })
+                .collect();
+            ink_line(&mut out, &pts, width * 1.1, 0.85);
+        }
+    }
+    if (w, h) == (ow, oh) { out } else { imageops::resize(&out, ow, oh, imageops::FilterType::Triangle) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,6 +1705,20 @@ mod tests {
         for d in BoardDir::ALL {
             assert_eq!(planks(&img, 9, PlankStyle { dir: d, thickness: 0.5, count: 4, age: 0.5 }).dimensions(), (240, 160));
         }
+    }
+
+    #[test]
+    fn terrell_paints() {
+        let img = RgbaImage::from_fn(160, 120, |x, y| if (x as i32 - 80).pow(2) + (y as i32 - 60).pow(2) < 900 { Rgba([200, 40, 40, 255]) } else { Rgba([60, 120, 200, 255]) });
+        let a = terrell(&img, 1, TerrellStyle::default());
+        assert_eq!(a.dimensions(), (160, 120));
+        assert_ne!(a, img);
+        assert_ne!(terrell(&img, 2, TerrellStyle::default()), a);
+        let plain = terrell(&img, 1, TerrellStyle { ink: 0.0, ..TerrellStyle::default() });
+        let dark = |o: &RgbaImage| o.pixels().filter(|p| p[0] < 50 && p[1] < 50 && p[2] < 60).count();
+        assert!(dark(&a) > dark(&plain), "ink lines add dark strokes");
+        let own = terrell(&img, 1, TerrellStyle { painting_colors: false, ..TerrellStyle::default() });
+        assert_ne!(own, a);
     }
 
     #[test]

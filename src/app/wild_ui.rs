@@ -21,6 +21,7 @@ pub(super) enum Panel {
     Menu,
     Glitch,
     Renner,
+    Terrell,
     Remix,
     Drip,
     Pop,
@@ -93,6 +94,9 @@ pub(super) struct Wild {
     renner: wild::PlankStyle,
     renner_seed: u32,
     renner_applied: Option<usize>,
+    terrell: wild::TerrellStyle,
+    terrell_seed: u32,
+    terrell_applied: Option<usize>,
     remix_seed: u32,
     remix_applied: Option<(String, usize)>,
     /// Shakes remix the photo once "Shake to remix" has been switched on.
@@ -117,6 +121,9 @@ impl Default for Wild {
             renner: wild::PlankStyle::default(),
             renner_seed: 1,
             renner_applied: None,
+            terrell: wild::TerrellStyle::default(),
+            terrell_seed: 1,
+            terrell_applied: None,
             remix_seed: 1,
             remix_applied: None,
             shake_on: false,
@@ -151,6 +158,7 @@ impl PhotoApp {
             Action::Ghost,
             Action::Hollis,
             Action::Planks,
+            Action::Terrell,
         ]
     }
 
@@ -248,6 +256,13 @@ impl PhotoApp {
                 let seed = platform::random_seed();
                 self.edit("Hollis effect", |d| d.apply_to_active(|img| wild::hollis_spot(img, seed)));
                 self.status = "🟣 Hollis effect! Tap it again for another spot, or Undo to remove it.".into();
+            }
+            Action::Terrell => {
+                self.wild.panel = Panel::Terrell;
+                self.wild.terrell_seed = platform::random_seed();
+                self.wild.terrell_applied = None;
+                self.apply_terrell();
+                self.status = "🖌 Terrell effect! Try the sliders, or 🎲 to paint it again differently.".into();
             }
             Action::Planks => {
                 self.wild.panel = Panel::Renner;
@@ -356,6 +371,7 @@ impl PhotoApp {
                 Panel::Menu => "🤪 Wild",
                 Panel::Glitch => "👾 Glitch art",
                 Panel::Renner => "🪵 Renner effect",
+                Panel::Terrell => "🖌 Terrell effect",
                 Panel::Remix => "🎲 Shake to remix",
                 Panel::Drip => "🎨 Ebsen effect",
                 Panel::Pop => "🕶 3D pop",
@@ -381,6 +397,7 @@ impl PhotoApp {
             }
             Panel::Glitch => self.glitch_ui(ui),
             Panel::Renner => self.renner_ui(ui),
+            Panel::Terrell => self.terrell_ui(ui),
             Panel::Remix => self.remix_ui(ui),
             Panel::Drip => self.drip_ui(ui),
             Panel::Pop => self.pop_ui(ui),
@@ -484,6 +501,51 @@ impl PhotoApp {
         }
         if again {
             self.apply_renner();
+        }
+    }
+
+    // ------------------------------------------------------------ Terrell effect (loose painting)
+
+    fn apply_terrell(&mut self) {
+        self.cancel_dialog();
+        if self.last_is(self.wild.terrell_applied, "Terrell") {
+            self.history.discard_last(&mut self.doc);
+        }
+        let (seed, style) = (self.wild.terrell_seed, self.wild.terrell);
+        self.edit("Terrell effect", |d| d.apply_to_active(|img| wild::terrell(img, seed, style)));
+        self.wild.terrell_applied = Some(self.history.past.len());
+    }
+
+    fn terrell_ui(&mut self, ui: &mut egui::Ui) {
+        let mut again = false;
+        let style = &mut self.wild.terrell;
+        let mut slider = |r: egui::Response| {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                again = true;
+            }
+        };
+        let width = ((ui.available_width() - 160.0) / 2.0).clamp(60.0, 160.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.wild, 0.0..=1.0).show_value(false).text("Wild")));
+            slider(ui.add(egui::Slider::new(&mut style.ink, 0.0..=1.0).show_value(false).text("Ink")));
+        });
+        ui.horizontal(|ui| {
+            if ui.selectable_label(style.painting_colors, "🎨 Painting colours").clicked() && !style.painting_colors {
+                style.painting_colors = true;
+                again = true;
+            }
+            if ui.selectable_label(!style.painting_colors, "📷 Photo colours").clicked() && style.painting_colors {
+                style.painting_colors = false;
+                again = true;
+            }
+        });
+        if ui.button(egui::RichText::new("🎲 Paint it again").size(16.0)).clicked() {
+            self.wild.terrell_seed = platform::random_seed();
+            again = true;
+        }
+        if again {
+            self.apply_terrell();
         }
     }
 
@@ -1183,6 +1245,7 @@ fn short_label(a: &Action) -> &'static str {
         Action::TiltPaint => "🎨 Ebsen effect",
         Action::Hollis => "🟣 Hollis effect",
         Action::Planks => "🪵 Renner effect",
+        Action::Terrell => "🖌 Terrell effect",
         Action::ShakeRemix => "🎲 Shake remix",
         Action::TalkEdit => "🗣 Talk to edit",
         Action::PhotoMusic => "🎵 Photo music",
