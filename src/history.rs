@@ -24,7 +24,7 @@ fn doc_bytes(d: &Document) -> usize {
 
 impl History {
     pub fn new(label: &str) -> Self {
-        Self { past: Vec::new(), future: Vec::new(), current_label: label.into(), budget_bytes: 2 << 30 }
+        Self { past: Vec::new(), future: Vec::new(), current_label: label.into(), budget_bytes: if cfg!(target_arch = "wasm32") { 400 << 20 } else { 2 << 30 } }
     }
 
     /// Record `doc` (the state *before* a change named `label`).
@@ -62,6 +62,15 @@ impl History {
         let label = std::mem::replace(&mut self.current_label, e.label);
         self.past.push(Entry { label, doc: cur });
         true
+    }
+
+    /// Throw away the change in progress (e.g. a brush stroke cancelled by a two-finger gesture)
+    /// without keeping it for redo.
+    pub fn discard_last(&mut self, doc: &mut Document) {
+        if let Some(e) = self.past.pop() {
+            *doc = e.doc;
+            self.current_label = e.label;
+        }
     }
 
     /// Labels of all states, oldest first, and the index of the current one.

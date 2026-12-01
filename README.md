@@ -10,6 +10,22 @@ The goal is Photoshop-class editing in a small, free, native app, plus some idea
 Every push to `main` builds the app for all three systems. Open the **Actions** tab, pick the latest
 "Build" run and download the file for your system. Tagged versions (`v0.1.0`, …) also appear under **Releases**.
 
+## Use it on iPhone, iPad or Android
+
+Open **https://robertwrayscode.github.io/rust-photo-editor/** in Safari, tap the Share button, then
+**Add to Home Screen**. It opens full screen with its own icon, like an app.
+
+- Tap **📂 Open** to pick a photo from your library.
+- One finger paints or uses the current tool; **pinch** to zoom and **drag with two fingers** to move around.
+- **📤 Save photo** opens the Share sheet; choose **Save Image** to put the edited photo in Photos.
+- **Save** (File menu) keeps a layered `.rpe` project in Files.
+- Very large photos are reduced to 4096 pixels on the longest side to fit in phone memory.
+
+### Native iPhone / iPad app
+
+There is also a real iPhone app (same editor, with the system photo picker and Share sheet).
+It is built on a Mac with Xcode and installed directly or through TestFlight; see [ios/README.md](ios/README.md).
+
 ## Build it yourself
 
 1. Install Rust from <https://rustup.rs>.
@@ -74,5 +90,10 @@ See [ROADMAP.md](ROADMAP.md) for what's next.
 | `src/history.rs` | Undo/redo |
 | `src/io.rs` | Image formats and the `.rpe` project format |
 | `src/app.rs` | The user interface (egui) |
+
+| `src/platform.rs` | Desktop vs. web differences (file picker, Share sheet / download) |
+| `index.html`, `web/` | Web page, Home Screen icons and app manifest for the browser build |
+
+Web build: `rustup target add wasm32-unknown-unknown`, `cargo install trunk`, then `trunk serve` and open http://127.0.0.1:8080.
 
 The engine (`src/lib.rs` and everything except `app.rs`/`main.rs`) has no GUI code and is covered by unit tests: `cargo test`.

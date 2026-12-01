@@ -1,0 +1,12 @@
+[package]
+name = "photo-editor-ios"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Static library linked into the iPhone app (see README.md in this folder)"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+rust-photo-editor = { path = ".." }

@@ -1,0 +1,68 @@
+# XcodeGen spec for the iPhone app. Generate the Xcode project with:
+#   brew install xcodegen && cd ios && xcodegen
+# (see README.md in this folder)
+name: PhotoEditor
+options:
+  bundleIdPrefix: com.robertwray
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+targets:
+  PhotoEditor:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shell
+    preBuildScripts:
+      - name: Build Rust library
+        script: '"${PROJECT_DIR}/build-rust.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(PROJECT_DIR)/../target/ios-lib/libphoto_editor_ios.a
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreFoundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: QuartzCore.framework
+      - sdk: Metal.framework
+      - sdk: PhotosUI.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: libiconv.tbd
+    info:
+      path: Shell/Info.plist
+      properties:
+        CFBundleDisplayName: Photo Editor
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UIStatusBarHidden: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Needed for "Save Image" in the Share sheet
+        NSPhotoLibraryAddUsageDescription: Save your edited photos to your photo library.
+        # The app uses no custom encryption (skips a TestFlight question)
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_NAME: PhotoEditor
+        PRODUCT_BUNDLE_IDENTIFIER: com.robertwray.rustphotoeditor
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/../target/ios-lib
+        OTHER_LDFLAGS: -lphoto_editor_ios -lobjc
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        DEAD_CODE_STRIPPING: YES

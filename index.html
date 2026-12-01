@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- No browser zoom: the editor handles pinch-zoom itself. viewport-fit=cover uses the whole iPhone screen. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Rust Photo Editor</title>
+  <meta name="description" content="A free photo editor with layers, brushes, selections and adjustments.">
+  <meta name="theme-color" content="#1b1b1b">
+  <!-- Opens full screen, like an app, when added to the iPhone Home Screen -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Photo Editor">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="manifest" href="manifest.json">
+
+  <link data-trunk rel="rust" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" data-bin="rust-photo-editor">
+  <link data-trunk rel="copy-file" href="web/manifest.json">
+  <link data-trunk rel="copy-file" href="web/apple-touch-icon.png">
+  <link data-trunk rel="copy-file" href="web/icon-192.png">
+  <link data-trunk rel="copy-file" href="web/icon-512.png">
+  <link data-trunk rel="copy-file" href="web/favicon.png">
+
+  <style>
+    html, body {
+      margin: 0; padding: 0; height: 100%; width: 100%;
+      overflow: hidden; background: #1b1b1b; color: #ddd;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      /* stop iOS from selecting text, bouncing or showing the tap highlight */
+      -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+      overscroll-behavior: none; touch-action: none;
+    }
+    /* Keep the app clear of the notch and home bar */
+    #wrap {
+      position: fixed;
+      top: env(safe-area-inset-top); bottom: env(safe-area-inset-bottom);
+      left: env(safe-area-inset-left); right: env(safe-area-inset-right);
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    #loading {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; text-align: center; padding: 24px;
+    }
+    #loading img { width: 96px; height: 96px; border-radius: 22px; margin-bottom: 16px; }
+    .spinner {
+      width: 28px; height: 28px; margin-top: 12px; border-radius: 50%;
+      border: 3px solid #555; border-top-color: #8a7bff; animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="the_canvas_id"></canvas>
+    <div id="loading">
+      <img src="icon-192.png" alt="">
+      <div>Loading Rust Photo Editor…</div>
+      <div class="spinner"></div>
+    </div>
+  </div>
+</body>
+</html>
