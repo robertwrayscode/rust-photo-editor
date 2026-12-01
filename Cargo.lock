@@ -1752,7 +1752,6 @@ dependencies = [
  "qoi",
  "ravif",
  "rayon",
- "rgb",
  "tiff",
  "zune-core",
  "zune-jpeg",
@@ -3258,8 +3257,13 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "image",
+ "js-sys",
+ "log",
  "rayon",
  "rfd",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

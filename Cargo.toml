@@ -7,9 +7,21 @@ edition = "2024"
 
 [dependencies]
 eframe = { version = "0.37", features = ["glow"] }
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp", "tga", "ico", "pnm", "qoi", "hdr"] }
 rayon = "1.12.0"
 rfd = "0.17"
+log = "0.4"
+
+# Desktop only
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["exr", "rayon"] }
+
+# Web / iPhone browser build
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Navigator", "HtmlCanvasElement", "HtmlAnchorElement", "Element", "Blob", "BlobPropertyBag", "File", "FilePropertyBag", "Url", "ShareData"] }
 
 [profile.release]
 opt-level = 3

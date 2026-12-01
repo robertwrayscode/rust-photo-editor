@@ -28,29 +28,50 @@ pub fn open(path: &Path) -> Result<Document, String> {
     }
 }
 
+/// Open from raw bytes (used by the web build, where there are no file paths).
+pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<Document, String> {
+    if is_project(Path::new(name)) {
+        load_project(bytes)
+    } else {
+        Ok(Document::from_image(decode(bytes)?))
+    }
+}
+
+pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
+    Ok(image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8())
+}
+
 pub fn load_flat(path: &Path) -> Result<RgbaImage, String> {
     Ok(image::open(path).map_err(|e| e.to_string())?.to_rgba8())
 }
 
 /// Save: `.rpe` keeps layers, anything else is flattened.
 pub fn save(doc: &Document, path: &Path, jpeg_quality: u8) -> Result<(), String> {
+    let bytes = encode(doc, &path.to_string_lossy(), jpeg_quality)?;
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+/// Encode the document for a file called `name` (format from its extension).
+pub fn encode(doc: &Document, name: &str, jpeg_quality: u8) -> Result<Vec<u8>, String> {
+    let path = Path::new(name);
     if is_project(path) {
-        return std::fs::write(path, save_project(doc)?).map_err(|e| e.to_string());
+        return save_project(doc);
     }
     let img = doc.composite();
     let format = ImageFormat::from_path(path).map_err(|e| e.to_string())?;
-    match format {
+    let mut out = Vec::new();
+    let res = match format {
         ImageFormat::Jpeg => {
             let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
-            let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), jpeg_quality);
-            enc.encode_image(&rgb).map_err(|e| e.to_string())
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality).encode_image(&rgb)
         }
         ImageFormat::Bmp | ImageFormat::Gif => {
-            image::DynamicImage::ImageRgba8(img).to_rgb8().save_with_format(path, format).map_err(|e| e.to_string())
+            image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut Cursor::new(&mut out), format)
         }
-        _ => img.save_with_format(path, format).map_err(|e| e.to_string()),
-    }
+        _ => img.write_to(&mut Cursor::new(&mut out), format),
+    };
+    res.map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 pub fn save_project(doc: &Document) -> Result<Vec<u8>, String> {

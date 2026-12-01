@@ -16,6 +16,8 @@ use rust_photo_editor::{
 };
 use std::path::PathBuf;
 
+use crate::platform::{self, IS_WEB, Inbox};
+
 const TILE: u32 = 1024;
 
 // ------------------------------------------------------------------ textures
@@ -296,6 +298,7 @@ enum Modal {
     New { w: u32, h: u32, transparent: bool },
     Resize { w: u32, h: u32, keep: bool },
     ConfirmQuit,
+    Export,
 }
 
 /// What a click-and-drag on the canvas is doing.
@@ -348,6 +351,21 @@ pub struct PhotoApp {
     status: String,
     cursor: Option<(u32, u32)>,
     allow_close: bool,
+
+    /// Files picked asynchronously (always used on the web).
+    inbox: Inbox,
+    /// Document name without extension, used for downloads on the web.
+    name: String,
+    /// Phone-sized window: tools at the bottom, panels on demand.
+    compact: bool,
+    style_compact: Option<bool>,
+    show_panels: bool,
+    /// Touch replacement for holding Alt (clone source, eyedropper background).
+    alt_mode: bool,
+    /// A two-finger gesture is in progress.
+    gesture: bool,
+    last_view: Option<Vec2>,
+    last_title: String,
 }
 
 impl PhotoApp {
@@ -386,9 +404,22 @@ impl PhotoApp {
             dialog: None,
             modal: None,
             palette: None,
-            status: "Welcome! Open an image with Ctrl+O, or drop one onto the window. Ctrl+K finds any command.".into(),
+            status: if IS_WEB {
+                "Welcome! Tap 📂 to open a photo. Pinch to zoom, drag with two fingers to move around.".into()
+            } else {
+                "Welcome! Open an image with Ctrl+O, or drop one onto the window. Ctrl+K finds any command.".into()
+            },
             cursor: None,
             allow_close: false,
+            inbox: Inbox::default(),
+            name: "Untitled".into(),
+            compact: false,
+            style_compact: None,
+            show_panels: false,
+            alt_mode: false,
+            gesture: false,
+            last_view: None,
+            last_title: String::new(),
         };
         if let Some(p) = open {
             app.open_path(&cc.egui_ctx, p);
@@ -421,9 +452,59 @@ impl PhotoApp {
                 let label = format!("Open {}", file_name(&p));
                 self.set_doc(ctx, doc, &label);
                 self.status = format!("Opened {} ({} × {})", p.display(), self.doc.width, self.doc.height);
+                self.name = stem(&file_name(&p));
                 self.path = Some(p);
             }
             Err(e) => self.status = format!("Could not open {}: {e}", p.display()),
+        }
+    }
+
+    /// Handle a file that arrived as bytes (web picker, web drag-and-drop).
+    fn open_picked(&mut self, ctx: &Context, picked: platform::Picked) {
+        let platform::Picked { name, bytes, as_layer } = picked;
+        if as_layer {
+            match io::decode(&bytes) {
+                Ok(img) => {
+                    let img = limit_size(img, &mut self.status);
+                    self.edit("Place image", |d| d.add_image_layer(name.clone(), &img));
+                }
+                Err(e) => self.status = format!("Could not open {name}: {e}"),
+            }
+            return;
+        }
+        match io::open_bytes(&name, &bytes) {
+            Ok(mut doc) => {
+                let mut note = String::new();
+                if doc.layers.len() == 1 {
+                    let img = std::mem::take(&mut doc.layers[0].pixels);
+                    doc = Document::from_image(limit_size(img, &mut note));
+                }
+                self.set_doc(ctx, doc, &format!("Open {name}"));
+                self.status = format!("Opened {name} ({} × {}) {note}", self.doc.width, self.doc.height);
+                self.name = stem(&name);
+                self.path = None;
+            }
+            Err(e) => self.status = format!("Could not open {name}: {e}"),
+        }
+    }
+
+    /// Web: encode and hand the file to the browser (Share sheet on iPhone).
+    fn deliver(&mut self, ext: &str) {
+        let file = if ext == "rpe" { format!("{}.rpe", self.name) } else { format!("{}-edited.{ext}", self.name) };
+        match io::encode(&self.doc, &file, self.jpeg_quality) {
+            #[cfg(target_arch = "wasm32")]
+            Ok(bytes) => match platform::deliver(&file, &bytes) {
+                Ok(()) => {
+                    self.status = format!("Saved {file}");
+                    if ext == "rpe" {
+                        self.modified = false;
+                    }
+                }
+                Err(e) => self.status = format!("Save failed: {e}"),
+            },
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(_) => {}
+            Err(e) => self.status = format!("Save failed: {e}"),
         }
     }
 
@@ -453,6 +534,12 @@ impl PhotoApp {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn save_dialog(&self, _project: bool) -> Option<PathBuf> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_dialog(&self, project: bool) -> Option<PathBuf> {
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or("Untitled".into());
         let d = rfd::FileDialog::new();
@@ -485,12 +572,19 @@ impl PhotoApp {
     fn run(&mut self, ctx: &Context, a: Action) {
         match a {
             Action::New => self.modal = Some(Modal::New { w: self.doc.width, h: self.doc.height, transparent: false }),
+            Action::Open if IS_WEB => platform::pick_image(&self.inbox, false, ctx),
+            Action::OpenAsLayer if IS_WEB => platform::pick_image(&self.inbox, true, ctx),
+            Action::Save | Action::SaveAs if IS_WEB => self.deliver("rpe"),
+            Action::Export if IS_WEB => self.modal = Some(Modal::Export),
+            Action::Quit if IS_WEB => {}
             Action::Open => {
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", io::OPEN_EXTENSIONS).pick_file() {
                     self.open_path(ctx, p);
                 }
             }
             Action::OpenAsLayer => {
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", io::OPEN_EXTENSIONS).pick_file() {
                     match io::load_flat(&p) {
                         Ok(img) => self.edit("Place image", |d| d.add_image_layer(file_name(&p), &img)),
@@ -801,7 +895,12 @@ impl PhotoApp {
     }
 
     fn toolbox(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
+        ui.vertical_centered(|ui| self.tool_buttons(ui));
+    }
+
+    /// Tool buttons and colour swatches (vertical on desktop, a scrolling row on phones).
+    fn tool_buttons(&mut self, ui: &mut egui::Ui) {
+        {
             for t in Tool::ALL {
                 let (icon, name, key) = t.info();
                 let tip = match key {
@@ -819,7 +918,43 @@ impl PhotoApp {
             if ui.small_button("⇄").on_hover_text("Swap colours (X)").clicked() {
                 std::mem::swap(&mut self.fg, &mut self.bg);
             }
+        }
+    }
+
+    /// Phone layout: big one-tap buttons for the most common actions.
+    fn quick_bar(&mut self, ui: &mut egui::Ui) {
+        let mut run = None;
+        egui::ScrollArea::horizontal().id_salt("quick").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let can_undo = self.history.can_undo();
+                let can_redo = self.history.can_redo();
+                if ui.button("📂 Open").clicked() {
+                    run = Some(Action::Open);
+                }
+                if ui.add_enabled(can_undo, egui::Button::new("⟲ Undo")).clicked() {
+                    run = Some(Action::Undo);
+                }
+                if ui.add_enabled(can_redo, egui::Button::new("⟳ Redo")).clicked() {
+                    run = Some(Action::Redo);
+                }
+                if ui.button("📤 Save photo").clicked() {
+                    run = Some(Action::Export);
+                }
+                if ui.button("✨ Enhance").clicked() {
+                    run = Some(Action::AutoEnhance);
+                }
+                if ui.selectable_label(self.compare, "◧ Compare").clicked() {
+                    run = Some(Action::ToggleCompare);
+                }
+                ui.toggle_value(&mut self.show_panels, "▤ Layers");
+                if ui.button("⤢ Fit").clicked() {
+                    run = Some(Action::Fit);
+                }
+            });
         });
+        if let Some(a) = run {
+            self.run(ui.ctx(), a);
+        }
     }
 
     fn options_bar(&mut self, ui: &mut egui::Ui) {
@@ -833,7 +968,8 @@ impl PhotoApp {
                     ui.add(egui::Slider::new(&mut self.brush.flow, 0.01..=1.0).text("Flow"));
                 }
                 if self.tool == Tool::CloneStamp {
-                    ui.label(if self.clone_source.is_some() { "Source set" } else { "Alt+click to set the source" });
+                    ui.toggle_value(&mut self.alt_mode, "📍 Set source").on_hover_text("Then tap the spot to copy from (or Alt+click)");
+                    ui.label(if self.clone_source.is_some() { "Source set" } else { "No source yet" });
                 }
             }
             match self.tool {
@@ -863,13 +999,18 @@ impl PhotoApp {
                     ui.label("Drag to draw a gradient from foreground to background colour.");
                 }
                 Tool::Eyedropper => {
-                    ui.label("Click to pick the foreground colour, Alt+click for background.");
+                    ui.toggle_value(&mut self.alt_mode, "Pick background colour").on_hover_text("Or Alt+click");
                 }
                 _ => {}
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Slider::new(&mut self.jpeg_quality, 1..=100).text("JPEG quality"));
-            });
+            if self.compact {
+                ui.separator();
+                ui.weak(&self.status);
+            } else if !IS_WEB {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Slider::new(&mut self.jpeg_quality, 1..=100).text("JPEG quality"));
+                });
+            }
         });
     }
 
@@ -1015,17 +1156,43 @@ impl PhotoApp {
         let rect = resp.rect;
         painter.rect_filled(rect, 0.0, Color32::from_gray(40));
         let img_size = vec2(self.doc.width as f32, self.doc.height as f32);
+        // Re-fit when the view changes size (window resized, phone rotated).
+        if self.last_view.is_some_and(|v| (v - rect.size()).length() > 40.0) {
+            self.fit_pending = true;
+        }
+        self.last_view = Some(rect.size());
         if self.fit_pending && rect.width() > 10.0 {
             self.zoom = ((rect.width() - 40.0) / img_size.x).min((rect.height() - 40.0) / img_size.y).clamp(0.02, 1.0);
             self.pan = Vec2::ZERO;
             self.fit_pending = false;
         }
 
+        // Two fingers: pinch to zoom and drag to pan. Cancels anything the first finger started.
+        let touches = ui.ctx().input(|i| i.multi_touch()).filter(|m| m.num_touches >= 2);
+        if let Some(mt) = touches {
+            if !self.gesture {
+                if let Drag::Paint(_) | Drag::Move { .. } = std::mem::replace(&mut self.drag, Drag::None) {
+                    self.history.discard_last(&mut self.doc);
+                    self.full_refresh = true;
+                }
+                self.drag = Drag::None;
+                self.gesture = true;
+            }
+            self.pan += mt.translation_delta;
+            if mt.zoom_delta != 1.0 {
+                self.zoom_about(mt.zoom_delta, Some(mt.center_pos - rect.center()));
+            }
+        } else if self.gesture && !ui.ctx().input(|i| i.pointer.any_down()) {
+            self.gesture = false;
+        }
+        let interact = !self.gesture;
+
         // Zoom with the wheel (around the cursor), pan with middle mouse or Space+drag.
-        let (scroll, pinch, hover, space, alt, middle) = ui.ctx().input(|i| {
+        let (scroll, pinch, hover, space, alt_key, middle) = ui.ctx().input(|i| {
             (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos(), i.key_down(Key::Space), i.modifiers.alt, i.pointer.middle_down())
         });
-        if let Some(h) = hover.filter(|h| rect.contains(*h)) {
+        let alt = alt_key || self.alt_mode;
+        if let Some(h) = hover.filter(|h| interact && rect.contains(*h)) {
             let about = h - rect.center();
             if pinch != 1.0 {
                 self.zoom_about(pinch, Some(about));
@@ -1066,7 +1233,7 @@ impl PhotoApp {
 
         // ---- pointer interaction
         let pointer = resp.interact_pointer_pos();
-        if resp.drag_started() || (resp.clicked() && matches!(self.drag, Drag::None)) {
+        if interact && (resp.drag_started() || (resp.clicked() && matches!(self.drag, Drag::None))) {
             let p = pointer.map(to_img).unwrap_or((0.0, 0.0));
             if middle || space || self.tool == Tool::Hand {
                 self.drag = Drag::Pan;
@@ -1076,7 +1243,8 @@ impl PhotoApp {
                 self.begin_tool(p, alt, resp.clicked());
             }
         }
-        if (resp.dragged() || resp.clicked())
+        if interact
+            && (resp.dragged() || resp.clicked())
             && let Some(pp) = pointer {
                 let p = to_img(pp);
                 match &mut self.drag {
@@ -1103,7 +1271,7 @@ impl PhotoApp {
                     Drag::None => {}
                 }
             }
-        if resp.drag_stopped() || resp.clicked() {
+        if interact && (resp.drag_stopped() || resp.clicked()) {
             self.end_drag();
         }
 
@@ -1178,6 +1346,7 @@ impl PhotoApp {
                 if t == Tool::CloneStamp {
                     if alt {
                         self.clone_source = Some(p);
+                        self.alt_mode = false;
                         self.status = "Clone source set. Now paint where you want to copy to.".into();
                         return;
                     }
@@ -1322,6 +1491,8 @@ impl PhotoApp {
         let mut result: Option<Document> = None;
         let mut resize: Option<(u32, u32)> = None;
         let mut quit = false;
+        let mut export: Option<&str> = None;
+        let mut jpeg_q = self.jpeg_quality;
         let (ar_w, ar_h) = (self.doc.width as f32, self.doc.height as f32);
         let (fgc, bgc) = (self.fg, self.bg);
         egui::Modal::new(egui::Id::unique("modal")).show(ctx, |ui| match m {
@@ -1383,6 +1554,21 @@ impl PhotoApp {
                     }
                 });
             }
+            Modal::Export => {
+                ui.heading("Save a copy");
+                ui.label("On iPhone, choose “Save Image” in the Share sheet to put it in Photos.");
+                ui.add(egui::Slider::new(&mut jpeg_q, 1..=100).text("JPEG quality"));
+                ui.horizontal_wrapped(|ui| {
+                    for (label, ext) in [("JPEG (photos)", "jpg"), ("PNG (lossless)", "png"), ("WebP", "webp")] {
+                        if ui.button(label).clicked() {
+                            export = Some(ext);
+                        }
+                    }
+                });
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            }
             Modal::ConfirmQuit => {
                 ui.heading("Unsaved changes");
                 ui.label("Your changes will be lost if you quit now.");
@@ -1404,6 +1590,11 @@ impl PhotoApp {
         if let Some((w, h)) = resize {
             self.edit("Image size", |d| d.resize(w, h));
             self.fit_pending = true;
+            close = true;
+        }
+        self.jpeg_quality = jpeg_q;
+        if let Some(ext) = export {
+            self.deliver(ext);
             close = true;
         }
         if quit {
@@ -1586,6 +1777,23 @@ fn histogram(img: &RgbaImage) -> [[u32; 256]; 4] {
     h
 }
 
+fn stem(name: &str) -> String {
+    std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or("Untitled".into())
+}
+
+/// Phones have little memory: shrink very large photos on the web build.
+fn limit_size(img: RgbaImage, note: &mut String) -> RgbaImage {
+    const MAX_SIDE: u32 = 4096;
+    let (w, h) = img.dimensions();
+    if !IS_WEB || w.max(h) <= MAX_SIDE {
+        return img;
+    }
+    let k = MAX_SIDE as f32 / w.max(h) as f32;
+    let (nw, nh) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+    *note = format!("(reduced from {w} × {h} to fit in phone memory)");
+    image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+}
+
 fn file_name(p: &std::path::Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -1595,9 +1803,26 @@ impl eframe::App for PhotoApp {
         let ctx = ui.ctx().clone();
 
         // Drag-and-drop: open the first dropped file.
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
-        if let Some(p) = dropped.into_iter().next() {
-            self.open_path(&ctx, p);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+            if let Some(p) = dropped.into_iter().next() {
+                self.open_path(&ctx, p);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
+            let inbox = self.inbox.clone();
+            let c = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(bytes) = f.bytes_async().await {
+                    inbox.push(platform::Picked { name: f.path().to_string_lossy().into_owned(), bytes, as_layer: false });
+                    c.request_repaint();
+                }
+            });
+        }
+        for picked in self.inbox.take() {
+            self.open_picked(&ctx, picked);
         }
 
         // Ask before closing with unsaved changes.
@@ -1614,13 +1839,46 @@ impl eframe::App for PhotoApp {
             self.path.as_ref().map(|p| file_name(p)).unwrap_or("Untitled".into()),
             if self.modified { " •" } else { "" }
         );
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if !IS_WEB && self.last_title != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("options").show(ui, |ui| self.options_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("tools").resizable(false).default_size(52.0).show(ui, |ui| self.toolbox(ui));
-        egui::Panel::right("panels").default_size(260.0).show(ui, |ui| self.right_panel(ui));
+        self.compact = ctx.content_rect().width() < 760.0;
+        let touch_style = self.compact || IS_WEB;
+        if self.style_compact != Some(touch_style) {
+            ctx.all_styles_mut(|s| {
+                if touch_style {
+                    s.spacing.interact_size = vec2(44.0, 34.0);
+                    s.spacing.button_padding = vec2(10.0, 6.0);
+                    s.spacing.item_spacing = vec2(8.0, 6.0);
+                    s.spacing.slider_width = 140.0;
+                }
+            });
+            self.style_compact = Some(touch_style);
+        }
+
+        if self.compact {
+            egui::Panel::top("menu").show(ui, |ui| {
+                egui::ScrollArea::horizontal().id_salt("menu_scroll").show(ui, |ui| self.menu_bar(ui));
+            });
+            egui::Panel::top("quick").show(ui, |ui| self.quick_bar(ui));
+            egui::Panel::bottom("tools_row").show(ui, |ui| {
+                egui::ScrollArea::horizontal().id_salt("tools_scroll").show(ui, |ui| ui.horizontal(|ui| self.tool_buttons(ui)));
+            });
+            egui::Panel::bottom("options").show(ui, |ui| {
+                egui::ScrollArea::horizontal().id_salt("options_scroll").show(ui, |ui| self.options_bar(ui));
+            });
+            if self.show_panels {
+                egui::Panel::right("panels").default_size(240.0).show(ui, |ui| self.right_panel(ui));
+            }
+        } else {
+            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            egui::Panel::top("options").show(ui, |ui| self.options_bar(ui));
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+            egui::Panel::left("tools").resizable(false).default_size(52.0).show(ui, |ui| self.toolbox(ui));
+            egui::Panel::right("panels").default_size(260.0).show(ui, |ui| self.right_panel(ui));
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui));
 
         self.adjust_dialog(&ctx);

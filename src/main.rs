@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window on Windows
 
 mod app;
+mod platform;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let open = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let make_options = |renderer| eframe::NativeOptions {
@@ -9,7 +11,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Rust Photo Editor")
             .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([800.0, 500.0])
+            .with_min_inner_size([360.0, 500.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
@@ -24,4 +26,30 @@ fn main() -> eframe::Result {
         }
         ok => ok,
     }
+}
+
+/// Web / iPhone browser entry point (built with `trunk`).
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use wasm_bindgen::JsCast;
+    eframe::WebLogger::init(log::LevelFilter::Warn).ok();
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window().expect("no window").document().expect("no document");
+        let canvas = document
+            .get_element_by_id("the_canvas_id")
+            .expect("missing canvas")
+            .dyn_into::<web_sys::HtmlCanvasElement>()
+            .expect("not a canvas");
+        // WebGL works on every iPhone; WebGPU is still patchy.
+        let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
+        let result = eframe::WebRunner::new()
+            .start(canvas, options, Box::new(|cc| Ok(Box::new(app::PhotoApp::new(cc, None)))))
+            .await;
+        if let Some(loading) = document.get_element_by_id("loading") {
+            match result {
+                Ok(()) => loading.remove(),
+                Err(e) => loading.set_inner_html(&format!("<p>Sorry, the editor could not start on this device.</p><pre>{e:?}</pre>")),
+            }
+        }
+    });
 }
