@@ -949,7 +949,8 @@ impl PhotoApp {
                     Some(k) => format!("{name} ({k})"),
                     None => name.to_string(),
                 };
-                let b = egui::Button::new(egui::RichText::new(icon).size(18.0)).selected(self.tool == t).min_size(vec2(34.0, 30.0));
+                let size = if self.compact { vec2(40.0, 38.0) } else { vec2(34.0, 30.0) };
+                let b = egui::Button::new(egui::RichText::new(icon).size(if self.compact { 20.0 } else { 18.0 })).selected(self.tool == t).min_size(size);
                 if ui.add(b).on_hover_text(tip).clicked() {
                     self.set_tool(t);
                 }
@@ -1925,7 +1926,10 @@ impl eframe::App for PhotoApp {
             egui::Panel::top("quick").show(ui, |ui| self.quick_bar(ui));
             egui::Panel::top("fun").show(ui, |ui| self.fun_bar(ui));
             egui::Panel::bottom("tools_row").show(ui, |ui| {
-                egui::ScrollArea::horizontal().id_salt("tools_scroll").show(ui, |ui| ui.horizontal(|ui| self.tool_buttons(ui)));
+                // Every tool visible at once, wrapped onto as many rows as the screen needs.
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| self.tool_buttons(ui));
+                ui.add_space(2.0);
             });
             egui::Panel::bottom("options").show(ui, |ui| {
                 egui::ScrollArea::horizontal().id_salt("options_scroll").show(ui, |ui| self.options_bar(ui));
