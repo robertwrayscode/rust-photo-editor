@@ -42,7 +42,7 @@
       position: fixed; left: 0; top: 0; width: 100%;
       height: 100%; height: var(--app-h, 100%);
       box-sizing: border-box;
-      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--pad-b, env(safe-area-inset-bottom)) env(safe-area-inset-left);
     }
     #hint {
       position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 12px);
@@ -89,7 +89,17 @@
         (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
       function fit() {
         var h = window.innerHeight;
-        document.documentElement.style.setProperty("--app-h", h + "px");
+        var root = document.documentElement.style;
+        root.setProperty("--app-h", h + "px");
+        // Some iPhones give Home Screen apps a page shorter than the screen, so the
+        // bottom of the screen (home bar included) is already outside the page.
+        // Then the usual gap for the home bar is not needed: don't waste it.
+        if (standalone && window.screen) {
+          var portrait = h >= window.innerWidth;
+          var full = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+          if (full - h > 20) root.setProperty("--pad-b", "0px");
+          else root.removeProperty("--pad-b");
+        }
       }
       fit();
       window.addEventListener("resize", fit);
