@@ -165,12 +165,12 @@ fn to_color_image(img: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
 }
 
-fn texture(ctx: &Context, name: &str, img: &RgbaImage) -> TextureHandle {
+pub(super) fn texture(ctx: &Context, name: &str, img: &RgbaImage) -> TextureHandle {
     ctx.load_texture(name, to_color_image(img), TextureOptions::LINEAR)
 }
 
 /// Shrink so the longer side is at most `max`.
-fn small(img: &RgbaImage, max: u32) -> RgbaImage {
+pub(super) fn small(img: &RgbaImage, max: u32) -> RgbaImage {
     let (w, h) = img.dimensions();
     if w.max(h) <= max {
         return img.clone();
@@ -256,6 +256,10 @@ impl PhotoApp {
             ui.horizontal(|ui| {
                 if platform::HAS_CAMERA && ui.button("📷 Camera").clicked() {
                     run = Some(Action::Camera);
+                }
+                // New features up front so they're easy to find.
+                if self.magic_button(ui) {
+                    run = Some(Action::Magic);
                 }
                 if ui.selectable_label(self.fun.tray == Tray::Looks, "🎨 Filters").clicked() {
                     run = Some(Action::Looks);
@@ -892,7 +896,7 @@ fn blend(a: &RgbaImage, b: &RgbaImage, t: f32) -> RgbaImage {
 
 /// A dialog window that fits on a phone screen: near the top (above the
 /// keyboard) for typing, otherwise at the bottom so the photo stays visible.
-fn window<'a>(ctx: &Context, title: &'a str, open: &'a mut bool, top: bool) -> egui::Window<'a> {
+pub(super) fn window<'a>(ctx: &Context, title: &'a str, open: &'a mut bool, top: bool) -> egui::Window<'a> {
     let screen = ctx.content_rect();
     let width = (screen.width() - 24.0).min(380.0);
     let (pivot, y) = if top { (Align2::CENTER_TOP, screen.top() + 90.0) } else { (Align2::CENTER_BOTTOM, screen.bottom() - 8.0) };

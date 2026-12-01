@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use crate::platform::{self, PHONE_FILES as IS_WEB, Inbox, Target};
 
 mod fun_ui;
+mod magic_ui;
 
 const TILE: u32 = 1024;
 
@@ -171,6 +172,15 @@ enum Action {
     Collage,
     Sky,
     PortraitBlur,
+    // Magic features (see magic_ui.rs)
+    Magic,
+    Timeline,
+    TimeMachine,
+    ColorMatch,
+    SmartCrop,
+    Recipe,
+    SecretMessage,
+    LivingPhoto,
 }
 
 fn adjustment_presets() -> Vec<Adjustment> {
@@ -252,6 +262,14 @@ impl Action {
             Action::Collage => "🖼 Collage Maker…".into(),
             Action::Sky => "🌅 Replace Sky…".into(),
             Action::PortraitBlur => "👤 Blur Background…".into(),
+            Action::Magic => "✨ Magic Tools".into(),
+            Action::Timeline => "⏪ Edit Timeline".into(),
+            Action::TimeMachine => "⏳ Time Machine (Past Decades)".into(),
+            Action::ColorMatch => "🌈 Color Match…".into(),
+            Action::SmartCrop => "✂ Smart Crop Suggestions".into(),
+            Action::Recipe => "📋 Recipe Code…".into(),
+            Action::SecretMessage => "🔒 Secret Message…".into(),
+            Action::LivingPhoto => "🎞 Living Photo…".into(),
         }
     }
 
@@ -303,6 +321,7 @@ impl Action {
         v.extend(filter_presets().into_iter().map(Adjust));
         v.extend(Tool::ALL.into_iter().map(SelectTool));
         v.extend(PhotoApp::fun_menu_items());
+        v.extend(PhotoApp::magic_menu_items());
         v
     }
 }
@@ -390,6 +409,8 @@ pub struct PhotoApp {
     last_title: String,
     /// State of the fun features (looks, stickers, collage…).
     fun: fun_ui::Fun,
+    /// State of the magic features (timeline, time machine, secret messages…).
+    magic: magic_ui::Magic,
 }
 
 impl PhotoApp {
@@ -446,6 +467,7 @@ impl PhotoApp {
             last_view: None,
             last_title: String::new(),
             fun: fun_ui::Fun::default(),
+            magic: magic_ui::Magic::default(),
         };
         if let Some(p) = open {
             app.open_path(&cc.egui_ctx, p);
@@ -468,6 +490,7 @@ impl PhotoApp {
         self.dialog = None;
         self.clone_source = None;
         self.fun_reset();
+        self.magic_reset();
         let orig = self.doc.composite();
         let tiled = Tiled::new(ctx, "original", orig.width(), orig.height(), &|x, y| over_checker(&orig, x, y));
         self.original = Some((orig, tiled));
@@ -491,6 +514,10 @@ impl PhotoApp {
         let platform::Picked { name, bytes, target } = picked;
         if target == Target::Collage {
             self.receive_collage(ctx, &name, &bytes);
+            return;
+        }
+        if target == Target::Reference {
+            self.receive_reference(ctx, &name, &bytes);
             return;
         }
         if target == Target::Layer {
@@ -601,7 +628,7 @@ impl PhotoApp {
     }
 
     fn run(&mut self, ctx: &Context, a: Action) {
-        if self.run_fun(ctx, &a) {
+        if self.run_magic(ctx, &a) || self.run_fun(ctx, &a) {
             return;
         }
         match a {
@@ -724,6 +751,7 @@ impl PhotoApp {
 
     fn cancel_dialog(&mut self) {
         self.cancel_effect();
+        self.cancel_magic();
         if let Some(d) = self.dialog.take()
             && d.applied.is_some() {
                 self.doc.active_layer_mut().pixels = d.original;
@@ -910,6 +938,11 @@ impl PhotoApp {
             });
             ui.menu_button("Fun", |ui| {
                 for a in PhotoApp::fun_menu_items() {
+                    item(ui, a, true);
+                }
+            });
+            ui.menu_button("Magic", |ui| {
+                for a in PhotoApp::magic_menu_items() {
                     item(ui, a, true);
                 }
             });
@@ -1933,6 +1966,9 @@ impl eframe::App for PhotoApp {
             if self.fun.tray != fun_ui::Tray::None {
                 egui::Panel::bottom("tray").show(ui, |ui| self.tray_ui(ui));
             }
+            if self.magic.panel != magic_ui::Panel::None {
+                egui::Panel::bottom("magic").show(ui, |ui| self.magic_panel(ui));
+            }
             if self.show_panels {
                 egui::Panel::right("panels").default_size(240.0).show(ui, |ui| self.right_panel(ui));
             }
@@ -1943,6 +1979,9 @@ impl eframe::App for PhotoApp {
             if self.fun.tray != fun_ui::Tray::None {
                 egui::Panel::bottom("tray").show(ui, |ui| self.tray_ui(ui));
             }
+            if self.magic.panel != magic_ui::Panel::None {
+                egui::Panel::bottom("magic").show(ui, |ui| self.magic_panel(ui));
+            }
             egui::Panel::left("tools").resizable(false).default_size(52.0).show(ui, |ui| self.toolbox(ui));
             egui::Panel::right("panels").default_size(260.0).show(ui, |ui| self.right_panel(ui));
         }
@@ -1951,6 +1990,7 @@ impl eframe::App for PhotoApp {
         self.adjust_dialog(&ctx);
         self.modals(&ctx);
         self.fun_windows(&ctx);
+        self.magic_windows(&ctx);
         self.command_palette(&ctx);
 
         // Upload any pixels changed this frame without waiting for the next input.
