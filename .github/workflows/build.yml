@@ -52,3 +52,29 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
+
+  ios:
+    # Checks the iPhone app compiles and links (simulator build, no signing needed).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: cd ios && xcodegen
+      - name: Build for iPhone simulator
+        run: |
+          xcodebuild -project ios/PhotoEditor.xcodeproj -scheme PhotoEditor \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug CODE_SIGNING_ALLOWED=NO build | tail -50
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: Build for iPhone (unsigned)
+        run: |
+          xcodebuild -project ios/PhotoEditor.xcodeproj -scheme PhotoEditor \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -configuration Release CODE_SIGNING_ALLOWED=NO build | tail -50
+          test "${PIPESTATUS[0]}" -eq 0

@@ -1,9 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window on Windows
 
-mod app;
-mod platform;
+use rust_photo_editor::app;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 fn main() -> eframe::Result {
     let open = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let make_options = |renderer| eframe::NativeOptions {
@@ -53,3 +52,7 @@ fn main() {
         }
     });
 }
+
+/// The iPhone app starts from the Xcode project in `ios/` instead (see ios/README.md).
+#[cfg(target_os = "ios")]
+fn main() {}

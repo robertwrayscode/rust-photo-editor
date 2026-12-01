@@ -6,3 +6,7 @@ pub mod document;
 pub mod history;
 pub mod io;
 pub mod tools;
+
+// The user interface, shared by the desktop, web and iPhone builds.
+pub mod app;
+pub mod platform;

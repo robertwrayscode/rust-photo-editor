@@ -26,10 +26,14 @@ impl Inbox {
 }
 
 pub const IS_WEB: bool = cfg!(target_arch = "wasm32");
+pub const IS_IOS: bool = cfg!(target_os = "ios");
+/// Web and iPhone: open via a photo picker, save via the Share sheet, keep memory use modest.
+pub const PHONE_FILES: bool = IS_WEB || IS_IOS;
 
 /// Show a file picker for images. The result lands in `inbox`.
+#[cfg(not(target_os = "ios"))]
 pub fn pick_image(inbox: &Inbox, as_layer: bool, ctx: &eframe::egui::Context) {
-    let dialog = rfd::AsyncFileDialog::new().add_filter("Images", rust_photo_editor::io::OPEN_EXTENSIONS);
+    let dialog = rfd::AsyncFileDialog::new().add_filter("Images", crate::io::OPEN_EXTENSIONS);
     let inbox = inbox.clone();
     let ctx = ctx.clone();
     let task = async move {
@@ -46,7 +50,7 @@ pub fn pick_image(inbox: &Inbox, as_layer: bool, ctx: &eframe::egui::Context) {
 }
 
 /// Minimal executor for rfd's async dialog on desktop (it completes on its own thread).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 fn pollster_block_on<F: std::future::Future>(f: F) -> F::Output {
     use std::task::{Context, Poll, Wake, Waker};
     struct ThreadWaker(std::thread::Thread);
@@ -66,7 +70,7 @@ fn pollster_block_on<F: std::future::Future>(f: F) -> F::Output {
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg_attr(not(any(target_arch = "wasm32", target_os = "ios")), allow(dead_code))]
 pub fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -117,3 +121,64 @@ pub fn deliver(name: &str, bytes: &[u8]) -> Result<(), String> {
     a.click(); // the object URL is left alive so the download can finish
     Ok(())
 }
+
+// ---------------------------------------------------------------- iPhone app
+//
+// The native iPhone app is a thin Objective-C shell (ios/Shell/main.m) that starts
+// the Rust app and provides the system photo picker and Share sheet.
+
+#[cfg(target_os = "ios")]
+mod ios {
+    use super::{Inbox, Picked};
+    use std::ffi::{CStr, c_char};
+    use std::sync::Mutex;
+
+    unsafe extern "C" {
+        fn ios_pick_image(as_layer: bool);
+        fn ios_share_file(name: *const c_char, bytes: *const u8, len: usize);
+    }
+
+    static PENDING: Mutex<Option<(Inbox, eframe::egui::Context)>> = Mutex::new(None);
+
+    pub fn pick_image(inbox: &Inbox, as_layer: bool, ctx: &eframe::egui::Context) {
+        *PENDING.lock().unwrap() = Some((inbox.clone(), ctx.clone()));
+        unsafe { ios_pick_image(as_layer) };
+    }
+
+    pub fn deliver(name: &str, bytes: &[u8]) -> Result<(), String> {
+        let name = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+        unsafe { ios_share_file(name.as_ptr(), bytes.as_ptr(), bytes.len()) };
+        Ok(())
+    }
+
+    /// Called by the Objective-C shell when the user picked a photo.
+    ///
+    /// # Safety
+    /// `name` must be a valid C string and `bytes` must point to `len` readable bytes.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn photo_editor_receive_file(name: *const c_char, bytes: *const u8, len: usize, as_layer: bool) {
+        if name.is_null() || bytes.is_null() {
+            return;
+        }
+        let name = unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned();
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
+        if let Some((inbox, ctx)) = PENDING.lock().unwrap().as_ref() {
+            inbox.push(Picked { name, bytes, as_layer });
+            ctx.request_repaint();
+        }
+    }
+
+    /// Entry point called from `main()` in the Objective-C shell.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn photo_editor_start() {
+        let options = eframe::NativeOptions::default();
+        let _ = eframe::run_native(
+            "Rust Photo Editor",
+            options,
+            Box::new(|cc| Ok(Box::new(crate::app::PhotoApp::new(cc, None)))),
+        );
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub use ios::{deliver, pick_image};

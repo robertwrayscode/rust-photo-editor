@@ -23,8 +23,8 @@ pub fn open(path: &Path) -> Result<Document, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         load_project(&bytes)
     } else {
-        let img = image::open(path).map_err(|e| e.to_string())?;
-        Ok(Document::from_image(img.to_rgba8()))
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        Ok(Document::from_image(decode(&bytes)?))
     }
 }
 
@@ -37,12 +37,20 @@ pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<Document, String> {
     }
 }
 
+/// Decode an image and turn it upright using its EXIF orientation
+/// (phone photos are often stored sideways with a "rotate me" tag).
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
-    Ok(image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8())
+    use image::ImageDecoder;
+    let err = |e: image::ImageError| e.to_string();
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?.into_decoder().map_err(err)?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(err)?;
+    img.apply_orientation(orientation);
+    Ok(img.to_rgba8())
 }
 
 pub fn load_flat(path: &Path) -> Result<RgbaImage, String> {
-    Ok(image::open(path).map_err(|e| e.to_string())?.to_rgba8())
+    decode(&std::fs::read(path).map_err(|e| e.to_string())?)
 }
 
 /// Save: `.rpe` keeps layers, anything else is flattened.
@@ -172,6 +180,26 @@ mod tests {
         assert_eq!(back.layers[1].blend, BlendMode::Screen);
         assert_eq!(back.layers[1].opacity, 0.5);
         assert_eq!(*back.layers[1].pixels.get_pixel(1, 1), Rgba([9, 8, 7, 6]));
+    }
+
+    #[test]
+    fn exif_orientation_is_applied() {
+        // 2x1 JPEG with EXIF orientation 6 (rotate 90° clockwise) should come out 1x2.
+        let img = RgbaImage::from_pixel(2, 1, Rgba([200, 10, 10, 255]));
+        let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+        let mut jpeg = Vec::new();
+        use image::ImageEncoder;
+        let mut enc = image::codecs::jpeg::JpegEncoder::new(&mut jpeg);
+        // Big-endian TIFF block with one Orientation (0x0112) entry = 6.
+        // (The encoder adds the "Exif\0\0" header itself.)
+        let exif: Vec<u8> = vec![
+            0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        enc.set_exif_metadata(exif).unwrap();
+        enc.write_image(rgb.as_raw(), 2, 1, image::ExtendedColorType::Rgb8).unwrap();
+        let out = decode(&jpeg).unwrap();
+        assert_eq!(out.dimensions(), (1, 2));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use image::{GrayImage, Rgba, RgbaImage};
 use rayon::prelude::*;
-use rust_photo_editor::{
+use crate::{
     adjust::{self, Adjustment},
     blend::BlendMode,
     document::{Document, Rect},
@@ -16,7 +16,7 @@ use rust_photo_editor::{
 };
 use std::path::PathBuf;
 
-use crate::platform::{self, IS_WEB, Inbox};
+use crate::platform::{self, PHONE_FILES as IS_WEB, Inbox};
 
 const TILE: u32 = 1024;
 
@@ -492,7 +492,7 @@ impl PhotoApp {
     fn deliver(&mut self, ext: &str) {
         let file = if ext == "rpe" { format!("{}.rpe", self.name) } else { format!("{}-edited.{ext}", self.name) };
         match io::encode(&self.doc, &file, self.jpeg_quality) {
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
             Ok(bytes) => match platform::deliver(&file, &bytes) {
                 Ok(()) => {
                     self.status = format!("Saved {file}");
@@ -502,7 +502,7 @@ impl PhotoApp {
                 }
                 Err(e) => self.status = format!("Save failed: {e}"),
             },
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Ok(_) => {}
             Err(e) => self.status = format!("Save failed: {e}"),
         }
@@ -534,12 +534,12 @@ impl PhotoApp {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     fn save_dialog(&self, _project: bool) -> Option<PathBuf> {
         None
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     fn save_dialog(&self, project: bool) -> Option<PathBuf> {
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or("Untitled".into());
         let d = rfd::FileDialog::new();
@@ -578,13 +578,13 @@ impl PhotoApp {
             Action::Export if IS_WEB => self.modal = Some(Modal::Export),
             Action::Quit if IS_WEB => {}
             Action::Open => {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", io::OPEN_EXTENSIONS).pick_file() {
                     self.open_path(ctx, p);
                 }
             }
             Action::OpenAsLayer => {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", io::OPEN_EXTENSIONS).pick_file() {
                     match io::load_flat(&p) {
                         Ok(img) => self.edit("Place image", |d| d.add_image_layer(file_name(&p), &img)),
@@ -1462,7 +1462,7 @@ impl PhotoApp {
                         None => filtered,
                         Some(m) => {
                             let mut base = dlg.original.clone();
-                            rust_photo_editor::document::mix_by_mask(&mut base, &filtered, m);
+                            crate::document::mix_by_mask(&mut base, &filtered, m);
                             base
                         }
                     }

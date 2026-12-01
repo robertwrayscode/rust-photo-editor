@@ -21,6 +21,11 @@ Open **https://robertwrayscode.github.io/rust-photo-editor/** in Safari, tap the
 - **Save** (File menu) keeps a layered `.rpe` project in Files.
 - Very large photos are reduced to 4096 pixels on the longest side to fit in phone memory.
 
+### Native iPhone / iPad app
+
+There is also a real iPhone app (same editor, with the system photo picker and Share sheet).
+It is built on a Mac with Xcode and installed directly or through TestFlight; see [ios/README.md](ios/README.md).
+
 ## Build it yourself
 
 1. Install Rust from <https://rustup.rs>.
