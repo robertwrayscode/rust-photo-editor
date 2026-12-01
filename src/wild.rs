@@ -1073,7 +1073,7 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
     let pull = ((g - 0.12) / 0.88).clamp(0.0, 1.0);
     let mut spawned = Vec::new();
     for d in drips.iter_mut() {
-        let speed = size * 0.35 * pull * (0.4 + 0.6 * d.paint);
+        let speed = size * 0.45 * pull * (0.5 + 0.5 * d.paint);
         let (tx, ty) = if g > 0.0 { (gravity.0 / g * speed, gravity.1 / g * speed) } else { (0.0, 0.0) };
         let follow = (dt * 5.0).min(1.0);
         d.vx += (tx - d.vx) * follow;
@@ -1094,8 +1094,8 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
         if dist < 0.01 {
             continue;
         }
-        // Bigger drops run further.
-        d.paint -= dist / (size * (0.25 + d.radius / size * 6.0));
+        // Bigger drops run further; even small ones reach a long way down (the Ebsen effect).
+        d.paint -= dist / (size * (1.0 + d.radius / size * 15.0));
         if d.paint > 0.55 && ((time * 7.0 + d.wobble).sin() > 0.995) {
             let mut child = d.clone();
             child.radius *= 0.6;
@@ -1111,6 +1111,120 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
     }
     drips.retain(|d| d.paint > 0.0 && d.x > -d.radius && d.y > -d.radius && d.x < w as f32 + d.radius && d.y < h as f32 + d.radius);
     dirty
+}
+
+// ===================================================================== Hollis effect
+
+/// The Hollis effect: a random splat of paint somewhere on the picture, with a
+/// lumpy edge, a few spikes and little flecks around it. Same seed, same splat.
+pub fn hollis_spot(img: &RgbaImage, seed: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = img.clone();
+    let mut rng = Rng::new(seed as u64 * 13 + 101);
+    let size = w.min(h) as f32;
+    let (cx, cy) = (rng.range(0.15, 0.85) * w as f32, rng.range(0.15, 0.85) * h as f32);
+    let r = size * rng.range(0.06, 0.14);
+    let c = adjust::hsl_to_rgb([rng.f(), rng.range(0.75, 1.0), rng.range(0.4, 0.6)]);
+    let color = [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8];
+    // The lumpy middle: overlapping blobs.
+    blob(&mut out, cx, cy, r, color, 1.0);
+    for _ in 0..7 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let d = r * rng.range(0.3, 0.75);
+        blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * rng.range(0.35, 0.65), color, 1.0);
+    }
+    // Spikes shooting out, thinning to a point.
+    for _ in 0..rng.below(6) + 5 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let len = r * rng.range(0.6, 1.8);
+        let steps = (len / 2.0).max(4.0) as usize;
+        for i in 0..steps {
+            let t = i as f32 / steps as f32;
+            let d = r * 0.8 + len * t;
+            blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * 0.18 * (1.0 - t) + 1.0, color, 1.0);
+        }
+    }
+    // Flecks.
+    for _ in 0..rng.below(12) + 8 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let d = r * rng.range(1.3, 3.2);
+        blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * rng.range(0.03, 0.12) + 1.0, color, 1.0);
+    }
+    out
+}
+
+// ===================================================================== Renner effect (wooden planks)
+
+/// Nail a few random painted wooden planks across the picture: wood grain,
+/// bevelled edges, a shadow underneath and nail heads. Same seed, same planks.
+pub fn planks(img: &RgbaImage, seed: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = img.clone();
+    let mut rng = Rng::new(seed as u64 * 29 + 7);
+    let size = w.min(h) as f32;
+    let count = 2 + rng.below(3);
+    for _ in 0..count {
+        // Mostly sideways, sometimes upright, always a bit crooked.
+        let base = if rng.f() < 0.75 { 0.0 } else { std::f32::consts::FRAC_PI_2 };
+        let angle = base + rng.range(-0.45, 0.45);
+        let (dx, dy) = (angle.cos(), angle.sin());
+        let (cx, cy) = (rng.range(0.15, 0.85) * w as f32, rng.range(0.15, 0.85) * h as f32);
+        let thick = size * rng.range(0.08, 0.15);
+        let half = thick / 2.0;
+        let shadow = thick * 0.25;
+        let c = adjust::hsl_to_rgb([rng.f(), rng.range(0.45, 0.8), rng.range(0.4, 0.6)]);
+        let paint = [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0];
+        let grain_seed = rng.range(0.0, 100.0);
+        let knot = (rng.range(-1.0, 1.0) * size * 0.4, rng.range(-0.3, 0.3) * thick);
+        out.par_chunks_mut(4).enumerate().for_each(|(i, p)| {
+            let (x, y) = ((i as u32 % w) as f32 + 0.5 - cx, (i as u32 / w) as f32 + 0.5 - cy);
+            let u = x * dx + y * dy; // along the plank
+            let v = -x * dy + y * dx; // across it
+            if v.abs() > half + shadow {
+                return;
+            }
+            if v.abs() > half {
+                // Soft shadow on the lower side only.
+                if v > 0.0 {
+                    let k = 0.45 * (1.0 - (v - half) / shadow);
+                    for c in 0..3 {
+                        p[c] = (p[c] as f32 * (1.0 - k)) as u8;
+                    }
+                }
+                return;
+            }
+            // Wood grain: wavy lines along the plank, swirling round a knot.
+            let (ku, kv) = (u - knot.0, v - knot.1);
+            let swirl = 4.0 * (-(ku * ku + kv * kv * 6.0) / (thick * thick)).exp();
+            let line = (v / thick * 12.0 + (u / thick * 0.7 + grain_seed).sin() * 0.9 + (u / thick * 3.1).sin() * 0.3 + swirl * 6.0).sin();
+            let fine = ((u * 0.9 + grain_seed * 7.0).sin() * (v * 2.3).sin()) * 0.04;
+            let grain = 0.82 + 0.13 * line + fine;
+            // Bevelled edges: light top edge, dark bottom edge.
+            let e = v / half;
+            let bevel = if e < -0.85 { 1.18 } else if e > 0.85 { 0.7 } else { 1.0 };
+            for c in 0..3 {
+                p[c] = (paint[c] * grain * bevel).clamp(0.0, 255.0) as u8;
+            }
+            p[3] = 255;
+        });
+        // Nails every so often along the plank.
+        let reach = (w as f32).hypot(h as f32);
+        let gap = size * rng.range(0.3, 0.45);
+        let mut u = -reach;
+        while u < reach {
+            for side in [-0.28f32, 0.28] {
+                let (nx, ny) = (cx + u * dx - side * thick * dy, cy + u * dy + side * thick * dx);
+                if nx >= 0.0 && ny >= 0.0 && nx < w as f32 && ny < h as f32 {
+                    let r = (thick * 0.07).max(1.5);
+                    blob(&mut out, nx + r * 0.3, ny + r * 0.3, r, [30, 25, 20], 0.6);
+                    blob(&mut out, nx, ny, r, [120, 120, 125], 1.0);
+                    blob(&mut out, nx - r * 0.3, ny - r * 0.3, r * 0.35, [210, 210, 215], 1.0);
+                }
+            }
+            u += gap;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1210,6 +1324,39 @@ mod tests {
         assert_eq!(l.front.get_pixel(5, 5)[3], 0);
         assert_eq!(l.back.get_pixel(5, 5), img.get_pixel(5, 5));
         assert_eq!(pop_frame(&l, 0.5, -0.5, 1.0).dimensions(), (90, 60));
+    }
+
+    #[test]
+    fn hollis_spots_differ() {
+        let img = RgbaImage::from_pixel(200, 150, Rgba([255, 255, 255, 255]));
+        let a = hollis_spot(&img, 1);
+        let b = hollis_spot(&img, 2);
+        assert_eq!(a.dimensions(), (200, 150));
+        assert_ne!(a, img);
+        assert_ne!(a, b);
+        assert_eq!(hollis_spot(&img, 1), a);
+    }
+
+    #[test]
+    fn planks_cover_part_of_the_photo() {
+        let img = RgbaImage::from_pixel(240, 160, Rgba([255, 255, 255, 255]));
+        let out = planks(&img, 4);
+        assert_eq!(out.dimensions(), (240, 160));
+        let changed = out.pixels().zip(img.pixels()).filter(|(a, b)| a != b).count();
+        assert!(changed > 240 * 160 / 20 && changed < 240 * 160 * 9 / 10, "{changed}");
+        assert_ne!(planks(&img, 5), out);
+    }
+
+    #[test]
+    fn drips_run_far() {
+        // A drip lets paint run most of the way down a tall picture.
+        let mut layer = RgbaImage::new(100, 300);
+        let mut drips = vec![Drip::new(50.0, 5.0, [255, 0, 0], 2.0, 1)];
+        for i in 0..300 {
+            step_drips(&mut drips, &mut layer, (0.0, 1.0), 1.0 / 30.0, i as f32 / 30.0);
+        }
+        let lowest = (0..300).rev().find(|&y| (0..100).any(|x| layer.get_pixel(x, y)[3] > 0)).unwrap();
+        assert!(lowest > 90, "paint stopped at {lowest}");
     }
 
     #[test]

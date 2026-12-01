@@ -142,6 +142,8 @@ impl PhotoApp {
             Action::Pop3d,
             Action::Mosaic,
             Action::Ghost,
+            Action::Hollis,
+            Action::Planks,
         ]
     }
 
@@ -202,7 +204,7 @@ impl PhotoApp {
                     travelled: 0.0,
                     seed: 1,
                 });
-                self.status = "Paint with your finger, then tilt your phone: the wet paint runs downhill!".into();
+                self.status = "Ebsen effect: paint with your finger, then tilt your phone and the wet paint runs downhill!".into();
             }
             Action::Pop3d => {
                 self.cancel_dialog();
@@ -233,6 +235,18 @@ impl PhotoApp {
                 self.wild.mosaic = Some(MosaicDialog { tiles: Vec::new(), own: false, across: 40, tint: 0.5, preview: None, shown: None });
                 platform::pick_image(&self.inbox, Target::Mosaic, ctx);
                 self.status = "Pick lots of photos (20 or more looks best). They become the tiles.".into();
+            }
+            Action::Hollis => {
+                self.cancel_dialog();
+                let seed = platform::random_seed();
+                self.edit("Hollis effect", |d| d.apply_to_active(|img| wild::hollis_spot(img, seed)));
+                self.status = "🟣 Hollis effect! Tap it again for another spot, or Undo to remove it.".into();
+            }
+            Action::Planks => {
+                self.cancel_dialog();
+                let seed = platform::random_seed();
+                self.edit("Renner effect", |d| d.apply_to_active(|img| wild::planks(img, seed)));
+                self.status = "🪵 Renner effect! Planks nailed on. Tap again for more, or Undo to pull them off.".into();
             }
             Action::Ghost => {
                 self.cancel_dialog();
@@ -334,7 +348,7 @@ impl PhotoApp {
                 Panel::Menu => "🤪 Wild",
                 Panel::Glitch => "👾 Glitch art",
                 Panel::Remix => "🎲 Shake to remix",
-                Panel::Drip => "🎨 Tilt to paint",
+                Panel::Drip => "🎨 Ebsen effect",
                 Panel::Pop => "🕶 3D pop",
                 Panel::None => "",
             });
@@ -453,7 +467,7 @@ impl PhotoApp {
     fn drip_ui(&mut self, ui: &mut egui::Ui) {
         let status = platform::motion().status;
         let Some(d) = &mut self.wild.drip else {
-            ui.label("Tap 🎨 Tilt paint in the Wild menu to start.");
+            ui.label("Tap 🎨 Ebsen effect in the Wild menu to start.");
             return;
         };
         let mut splash = false;
@@ -1096,7 +1110,9 @@ impl PhotoApp {
 /// Button text for the wild menu on phones.
 fn short_label(a: &Action) -> &'static str {
     match a {
-        Action::TiltPaint => "🎨 Tilt paint",
+        Action::TiltPaint => "🎨 Ebsen effect",
+        Action::Hollis => "🟣 Hollis effect",
+        Action::Planks => "🪵 Renner effect",
         Action::ShakeRemix => "🎲 Shake remix",
         Action::TalkEdit => "🗣 Talk to edit",
         Action::PhotoMusic => "🎵 Photo music",
