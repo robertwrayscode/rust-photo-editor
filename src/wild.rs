@@ -1155,21 +1155,105 @@ pub fn hollis_spot(img: &RgbaImage, seed: u32) -> RgbaImage {
 
 // ===================================================================== Renner effect (wooden planks)
 
-/// Nail a few random painted wooden planks across the picture: wood grain,
-/// bevelled edges, a shadow underneath and nail heads. Same seed, same planks.
-pub fn planks(img: &RgbaImage, seed: u32) -> RgbaImage {
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Smooth random bumps 0..1 (value noise), the same for the same inputs.
+fn noise2(x: f32, y: f32, seed: f32) -> f32 {
+    let hash = |i: i32, j: i32| {
+        let mut n = (i as u32).wrapping_mul(374761393) ^ (j as u32).wrapping_mul(668265263) ^ (seed.to_bits()).wrapping_mul(2246822519);
+        n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+        ((n ^ (n >> 16)) & 0xffff) as f32 / 65535.0
+    };
+    let (xf, yf) = (x.floor(), y.floor());
+    let (i, j) = (xf as i32, yf as i32);
+    let (tx, ty) = (smooth(0.0, 1.0, x - xf), smooth(0.0, 1.0, y - yf));
+    let a = hash(i, j) + (hash(i + 1, j) - hash(i, j)) * tx;
+    let b = hash(i, j + 1) + (hash(i + 1, j + 1) - hash(i, j + 1)) * tx;
+    a + (b - a) * ty
+}
+
+/// Which way the Renner effect's boards run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardDir {
+    /// A random mix (mostly sideways, a bit crooked).
+    Mixed,
+    Across,
+    Down,
+    /// Rising from bottom-left to top-right.
+    DiagonalUp,
+    /// Falling from top-left to bottom-right.
+    DiagonalDown,
+}
+
+impl BoardDir {
+    pub const ALL: [BoardDir; 5] = [BoardDir::Mixed, BoardDir::Across, BoardDir::Down, BoardDir::DiagonalUp, BoardDir::DiagonalDown];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BoardDir::Mixed => "🎲 Mixed",
+            BoardDir::Across => "↔ Across",
+            BoardDir::Down => "↕ Up & down",
+            BoardDir::DiagonalUp => "⤢ Diagonal",
+            BoardDir::DiagonalDown => "⤡ Diagonal",
+        }
+    }
+}
+
+/// How the Renner effect's boards are laid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlankStyle {
+    pub dir: BoardDir,
+    /// 0 = thin slats .. 1 = chunky beams.
+    pub thickness: f32,
+    pub count: u32,
+    /// 0 = freshly painted .. 1 = old, chipped and weathered.
+    pub age: f32,
+}
+
+impl Default for PlankStyle {
+    fn default() -> Self {
+        PlankStyle { dir: BoardDir::Mixed, thickness: 0.4, count: 3, age: 0.7 }
+    }
+}
+
+/// The Renner effect: nail painted wooden planks across the picture, with wood
+/// grain, bevelled edges, a shadow underneath and nail heads. Same seed, same planks.
+pub fn planks(img: &RgbaImage, seed: u32, style: PlankStyle) -> RgbaImage {
     let (w, h) = img.dimensions();
     let mut out = img.clone();
     let mut rng = Rng::new(seed as u64 * 29 + 7);
     let size = w.min(h) as f32;
-    let count = 2 + rng.below(3);
-    for _ in 0..count {
-        // Mostly sideways, sometimes upright, always a bit crooked.
-        let base = if rng.f() < 0.75 { 0.0 } else { std::f32::consts::FRAC_PI_2 };
-        let angle = base + rng.range(-0.45, 0.45);
+    let quarter = std::f32::consts::FRAC_PI_4;
+    let count = style.count.clamp(1, 12);
+    let age = style.age.clamp(0.0, 1.0);
+    for i in 0..count {
+        let angle = match style.dir {
+            // Mostly sideways, sometimes upright, always a bit crooked.
+            BoardDir::Mixed => (if rng.f() < 0.75 { 0.0 } else { 2.0 * quarter }) + rng.range(-0.45, 0.45),
+            BoardDir::Across => rng.range(-0.06, 0.06),
+            BoardDir::Down => 2.0 * quarter + rng.range(-0.06, 0.06),
+            BoardDir::DiagonalUp => -quarter + rng.range(-0.08, 0.08),
+            BoardDir::DiagonalDown => quarter + rng.range(-0.08, 0.08),
+        };
         let (dx, dy) = (angle.cos(), angle.sin());
-        let (cx, cy) = (rng.range(0.15, 0.85) * w as f32, rng.range(0.15, 0.85) * h as f32);
-        let thick = size * rng.range(0.08, 0.15);
+        // Spread boards of one direction evenly so they don't pile up on each other.
+        let spread = (i as f32 + rng.range(0.25, 0.75)) / count as f32;
+        let (cx, cy) = match style.dir {
+            BoardDir::Mixed => (rng.range(0.15, 0.85) * w as f32, rng.range(0.15, 0.85) * h as f32),
+            BoardDir::Across => (w as f32 / 2.0, spread * h as f32),
+            BoardDir::Down => (spread * w as f32, h as f32 / 2.0),
+            _ => {
+                // Spread along the other diagonal.
+                let t = spread;
+                let (ax, ay) = if style.dir == BoardDir::DiagonalUp { (0.0, 0.0) } else { (0.0, h as f32) };
+                let (bx, by) = if style.dir == BoardDir::DiagonalUp { (w as f32, h as f32) } else { (w as f32, 0.0) };
+                (ax + (bx - ax) * t, ay + (by - ay) * t)
+            }
+        };
+        let thick = size * (0.03 + style.thickness.clamp(0.0, 1.0) * 0.22) * rng.range(0.85, 1.15);
         let half = thick / 2.0;
         let shadow = thick * 0.25;
         let c = adjust::hsl_to_rgb([rng.f(), rng.range(0.45, 0.8), rng.range(0.4, 0.6)]);
@@ -1202,8 +1286,40 @@ pub fn planks(img: &RgbaImage, seed: u32) -> RgbaImage {
             // Bevelled edges: light top edge, dark bottom edge.
             let e = v / half;
             let bevel = if e < -0.85 { 1.18 } else if e > 0.85 { 0.7 } else { 1.0 };
+            let mut col = [0.0f32; 3];
             for c in 0..3 {
-                p[c] = (paint[c] * grain * bevel).clamp(0.0, 255.0) as u8;
+                col[c] = paint[c] * grain;
+            }
+            if age > 0.0 {
+                // Sun-faded paint: duller and a little lighter.
+                let grey = (col[0] + col[1] + col[2]) / 3.0;
+                for c in col.iter_mut() {
+                    *c += (grey * 1.05 - *c) * 0.45 * age;
+                }
+                // Chipped paint showing bare, grey weathered wood (more at the ends and edges).
+                let n = noise2(u / thick * 1.6, v / thick * 4.0, grain_seed) * 0.65 + noise2(u / thick * 6.0, v / thick * 10.0, grain_seed + 3.0) * 0.35;
+                let edge_wear = e.abs().powi(4) * 0.25;
+                let chip = smooth(0.8 - age * 0.28 - edge_wear, 0.84 - age * 0.28 - edge_wear, n);
+                let bare = [128.0 * (grain + 0.1), 118.0 * (grain + 0.1), 104.0 * (grain + 0.1)];
+                for c in 0..3 {
+                    col[c] += (bare[c] - col[c]) * chip;
+                }
+                // Cracks running along the grain.
+                let crack = noise2(u / thick * 0.5, v / thick * 30.0, grain_seed + 9.0);
+                if crack > 0.9 - age * 0.06 && line.abs() > 0.8 {
+                    for c in col.iter_mut() {
+                        *c *= 0.45;
+                    }
+                }
+                // Grime: blotchy dark stains.
+                let dirt = noise2(u / thick * 0.8, v / thick * 0.8, grain_seed + 17.0);
+                let k = 1.0 - (dirt - 0.45).max(0.0) * 0.6 * age;
+                for c in col.iter_mut() {
+                    *c *= k;
+                }
+            }
+            for c in 0..3 {
+                p[c] = (col[c] * bevel).clamp(0.0, 255.0) as u8;
             }
             p[3] = 255;
         });
@@ -1216,9 +1332,14 @@ pub fn planks(img: &RgbaImage, seed: u32) -> RgbaImage {
                 let (nx, ny) = (cx + u * dx - side * thick * dy, cy + u * dy + side * thick * dx);
                 if nx >= 0.0 && ny >= 0.0 && nx < w as f32 && ny < h as f32 {
                     let r = (thick * 0.07).max(1.5);
+                    // Old nails rust and leave an orange-brown stain.
+                    if age > 0.3 {
+                        blob(&mut out, nx, ny + r * 0.8, r * (1.6 + age), [120, 60, 25], 0.35 * age);
+                    }
+                    let mix = |a: [u8; 3], b: [u8; 3]| [0, 1, 2].map(|c| (a[c] as f32 + (b[c] as f32 - a[c] as f32) * age) as u8);
                     blob(&mut out, nx + r * 0.3, ny + r * 0.3, r, [30, 25, 20], 0.6);
-                    blob(&mut out, nx, ny, r, [120, 120, 125], 1.0);
-                    blob(&mut out, nx - r * 0.3, ny - r * 0.3, r * 0.35, [210, 210, 215], 1.0);
+                    blob(&mut out, nx, ny, r, mix([120, 120, 125], [125, 70, 35]), 1.0);
+                    blob(&mut out, nx - r * 0.3, ny - r * 0.3, r * 0.35, mix([210, 210, 215], [170, 110, 60]), 1.0);
                 }
             }
             u += gap;
@@ -1340,11 +1461,25 @@ mod tests {
     #[test]
     fn planks_cover_part_of_the_photo() {
         let img = RgbaImage::from_pixel(240, 160, Rgba([255, 255, 255, 255]));
-        let out = planks(&img, 4);
+        let out = planks(&img, 4, PlankStyle::default());
         assert_eq!(out.dimensions(), (240, 160));
         let changed = out.pixels().zip(img.pixels()).filter(|(a, b)| a != b).count();
         assert!(changed > 240 * 160 / 20 && changed < 240 * 160 * 9 / 10, "{changed}");
-        assert_ne!(planks(&img, 5), out);
+        assert_ne!(planks(&img, 5, PlankStyle::default()), out);
+        // Thicker boards cover more; boards running across touch both sides.
+        let thin = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 0.0, count: 2, age: 0.7 });
+        let thick = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 1.0, count: 2, age: 0.7 });
+        let covered = |o: &RgbaImage| o.pixels().zip(img.pixels()).filter(|(a, b)| a != b).count();
+        assert!(covered(&thick) > covered(&thin) * 2);
+        let left = (0..160).filter(|&y| thin.get_pixel(1, y) != img.get_pixel(1, y)).count();
+        let right = (0..160).filter(|&y| thin.get_pixel(238, y) != img.get_pixel(238, y)).count();
+        assert!(left > 0 && right > 0);
+        let new = planks(&img, 4, PlankStyle { age: 0.0, ..PlankStyle::default() });
+        let old = planks(&img, 4, PlankStyle { age: 1.0, ..PlankStyle::default() });
+        assert_ne!(new, old);
+        for d in BoardDir::ALL {
+            assert_eq!(planks(&img, 9, PlankStyle { dir: d, thickness: 0.5, count: 4, age: 0.5 }).dimensions(), (240, 160));
+        }
     }
 
     #[test]

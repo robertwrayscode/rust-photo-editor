@@ -20,6 +20,7 @@ pub(super) enum Panel {
     None,
     Menu,
     Glitch,
+    Renner,
     Remix,
     Drip,
     Pop,
@@ -89,6 +90,9 @@ pub(super) struct Wild {
     glitch_seed: u32,
     /// Undo depth right after the last glitch / remix (so the next one swaps it).
     glitch_applied: Option<usize>,
+    renner: wild::PlankStyle,
+    renner_seed: u32,
+    renner_applied: Option<usize>,
     remix_seed: u32,
     remix_applied: Option<(String, usize)>,
     /// Shakes remix the photo once "Shake to remix" has been switched on.
@@ -110,6 +114,9 @@ impl Default for Wild {
             glitch_amount: 0.5,
             glitch_seed: 1,
             glitch_applied: None,
+            renner: wild::PlankStyle::default(),
+            renner_seed: 1,
+            renner_applied: None,
             remix_seed: 1,
             remix_applied: None,
             shake_on: false,
@@ -243,10 +250,11 @@ impl PhotoApp {
                 self.status = "🟣 Hollis effect! Tap it again for another spot, or Undo to remove it.".into();
             }
             Action::Planks => {
-                self.cancel_dialog();
-                let seed = platform::random_seed();
-                self.edit("Renner effect", |d| d.apply_to_active(|img| wild::planks(img, seed)));
-                self.status = "🪵 Renner effect! Planks nailed on. Tap again for more, or Undo to pull them off.".into();
+                self.wild.panel = Panel::Renner;
+                self.wild.renner_seed = platform::random_seed();
+                self.wild.renner_applied = None;
+                self.apply_renner();
+                self.status = "🪵 Renner effect! Pick which way the boards go and how thick they are.".into();
             }
             Action::Ghost => {
                 self.cancel_dialog();
@@ -347,6 +355,7 @@ impl PhotoApp {
             ui.strong(match self.wild.panel {
                 Panel::Menu => "🤪 Wild",
                 Panel::Glitch => "👾 Glitch art",
+                Panel::Renner => "🪵 Renner effect",
                 Panel::Remix => "🎲 Shake to remix",
                 Panel::Drip => "🎨 Ebsen effect",
                 Panel::Pop => "🕶 3D pop",
@@ -371,6 +380,7 @@ impl PhotoApp {
                 });
             }
             Panel::Glitch => self.glitch_ui(ui),
+            Panel::Renner => self.renner_ui(ui),
             Panel::Remix => self.remix_ui(ui),
             Panel::Drip => self.drip_ui(ui),
             Panel::Pop => self.pop_ui(ui),
@@ -414,6 +424,66 @@ impl PhotoApp {
         ui.label(egui::RichText::new("Every tap scrambles it differently. Undo brings the clean photo back.").weak());
         if again {
             self.apply_glitch();
+        }
+    }
+
+    // ------------------------------------------------------------ Renner effect (planks)
+
+    fn apply_renner(&mut self) {
+        self.cancel_dialog();
+        if self.last_is(self.wild.renner_applied, "Renner") {
+            self.history.discard_last(&mut self.doc);
+        }
+        let (seed, style) = (self.wild.renner_seed, self.wild.renner);
+        self.edit("Renner effect", |d| d.apply_to_active(|img| wild::planks(img, seed, style)));
+        self.wild.renner_applied = Some(self.history.past.len());
+    }
+
+    fn renner_ui(&mut self, ui: &mut egui::Ui) {
+        let mut again = false;
+        let mut keep = false;
+        let style = &mut self.wild.renner;
+        egui::ScrollArea::horizontal().id_salt("renner_dirs").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for d in wild::BoardDir::ALL {
+                    if ui.selectable_label(style.dir == d, d.name()).clicked() && style.dir != d {
+                        style.dir = d;
+                        again = true;
+                    }
+                }
+            });
+        });
+        let mut slider = |r: egui::Response| {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                again = true;
+            }
+        };
+        let width = ((ui.available_width() - 160.0) / 2.0).clamp(60.0, 160.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.thickness, 0.0..=1.0).show_value(false).text("Thick")));
+            slider(ui.add(egui::Slider::new(&mut style.age, 0.0..=1.0).show_value(false).text("Old")));
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.count, 1..=8).text("Boards")));
+        });
+        ui.horizontal(|ui| {
+            if ui.button(egui::RichText::new("🎲 New boards").size(16.0)).on_hover_text("Same settings, new colours and places").clicked() {
+                self.wild.renner_seed = platform::random_seed();
+                again = true;
+            }
+            if ui.button("✔ Keep").on_hover_text("Keep these and nail more on top").clicked() {
+                keep = true;
+            }
+        });
+        if keep {
+            self.wild.renner_applied = None;
+            self.wild.renner_seed = platform::random_seed();
+            self.status = "Kept! Tap 🎲 New boards to nail more on top.".into();
+        }
+        if again {
+            self.apply_renner();
         }
     }
 
