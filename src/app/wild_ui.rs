@@ -22,6 +22,7 @@ pub(super) enum Panel {
     Glitch,
     Renner,
     Terrell,
+    Hollis,
     Remix,
     Drip,
     Pop,
@@ -97,6 +98,9 @@ pub(super) struct Wild {
     terrell: wild::TerrellStyle,
     terrell_seed: u32,
     terrell_applied: Option<usize>,
+    hollis: wild::HollisStyle,
+    hollis_seed: u32,
+    hollis_applied: Option<usize>,
     remix_seed: u32,
     remix_applied: Option<(String, usize)>,
     /// Shakes remix the photo once "Shake to remix" has been switched on.
@@ -124,6 +128,9 @@ impl Default for Wild {
             terrell: wild::TerrellStyle::default(),
             terrell_seed: 1,
             terrell_applied: None,
+            hollis: wild::HollisStyle::default(),
+            hollis_seed: 1,
+            hollis_applied: None,
             remix_seed: 1,
             remix_applied: None,
             shake_on: false,
@@ -252,10 +259,11 @@ impl PhotoApp {
                 self.status = "Pick lots of photos (20 or more looks best). They become the tiles.".into();
             }
             Action::Hollis => {
-                self.cancel_dialog();
-                let seed = platform::random_seed();
-                self.edit("Hollis effect", |d| d.apply_to_active(|img| wild::hollis_spot(img, seed)));
-                self.status = "🟣 Hollis effect! Tap it again for another spot, or Undo to remove it.".into();
+                self.wild.panel = Panel::Hollis;
+                self.wild.hollis_seed = platform::random_seed();
+                self.wild.hollis_applied = None;
+                self.apply_hollis();
+                self.status = "🟣 Hollis effect! Pick a layout, or 🎲 for a new design. 💥 adds a random paint splat.".into();
             }
             Action::Terrell => {
                 self.wild.panel = Panel::Terrell;
@@ -372,6 +380,7 @@ impl PhotoApp {
                 Panel::Glitch => "👾 Glitch art",
                 Panel::Renner => "🪵 Renner effect",
                 Panel::Terrell => "🖌 Terrell effect",
+                Panel::Hollis => "🟣 Hollis effect",
                 Panel::Remix => "🎲 Shake to remix",
                 Panel::Drip => "🎨 Ebsen effect",
                 Panel::Pop => "🕶 3D pop",
@@ -398,6 +407,7 @@ impl PhotoApp {
             Panel::Glitch => self.glitch_ui(ui),
             Panel::Renner => self.renner_ui(ui),
             Panel::Terrell => self.terrell_ui(ui),
+            Panel::Hollis => self.hollis_ui(ui),
             Panel::Remix => self.remix_ui(ui),
             Panel::Drip => self.drip_ui(ui),
             Panel::Pop => self.pop_ui(ui),
@@ -501,6 +511,67 @@ impl PhotoApp {
         }
         if again {
             self.apply_renner();
+        }
+    }
+
+    // ------------------------------------------------------------ Hollis effect (geometric painting)
+
+    fn apply_hollis(&mut self) {
+        self.cancel_dialog();
+        if self.last_is(self.wild.hollis_applied, "Hollis effect") {
+            self.history.discard_last(&mut self.doc);
+        }
+        let (seed, style) = (self.wild.hollis_seed, self.wild.hollis);
+        self.edit("Hollis effect", |d| d.apply_to_active(|img| wild::hollis(img, seed, style)));
+        self.wild.hollis_applied = Some(self.history.past.len());
+    }
+
+    fn hollis_ui(&mut self, ui: &mut egui::Ui) {
+        let mut again = false;
+        let mut splat = false;
+        let style = &mut self.wild.hollis;
+        egui::ScrollArea::horizontal().id_salt("hollis_layouts").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for l in wild::HollisLayout::ALL {
+                    if ui.selectable_label(style.layout == l, l.name()).clicked() && style.layout != l {
+                        style.layout = l;
+                        again = true;
+                    }
+                }
+                if ui.selectable_label(style.painting_colors, "🎨 Bold").on_hover_text("Bold painting colours").clicked() {
+                    style.painting_colors = !style.painting_colors;
+                    again = true;
+                }
+            });
+        });
+        let mut slider = |r: egui::Response| {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                again = true;
+            }
+        };
+        let width = ((ui.available_width() - 160.0) / 2.0).clamp(60.0, 160.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.photo, 0.0..=1.0).show_value(false).text("Photo")));
+            slider(ui.add(egui::Slider::new(&mut style.wear, 0.0..=1.0).show_value(false).text("Worn")));
+        });
+        ui.horizontal(|ui| {
+            if ui.button(egui::RichText::new("🎲 New design").size(16.0)).clicked() {
+                self.wild.hollis_seed = platform::random_seed();
+                again = true;
+            }
+            if ui.button(egui::RichText::new("💥 Paint splat").size(16.0)).on_hover_text("Throw a random spot of paint on it").clicked() {
+                splat = true;
+            }
+        });
+        if again {
+            self.apply_hollis();
+        }
+        if splat {
+            self.cancel_dialog();
+            let seed = platform::random_seed();
+            self.edit("Paint splat", |d| d.apply_to_active(|img| wild::hollis_spot(img, seed)));
+            self.status = "💥 Splat! Tap again for another, or Undo to remove it.".into();
         }
     }
 

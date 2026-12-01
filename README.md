@@ -77,7 +77,7 @@ cargo run --release -- photo.jpg # open a photo straight away
 ### 🤪 Wild tools (tap 🤪 Wild on a phone, or the Wild menu on desktop)
 
 - **Ebsen effect** (tilt to paint): paint with your finger, then tilt the phone and the wet paint drips and runs a long way downhill. Rainbow paint and 💥 Splash included.
-- **Hollis effect**: drops a random splat of paint (random colour, place and shape) on the photo. Tap again for another.
+- **Hollis effect**: rebuilds the photo as a hard-edged geometric painting: big flat fields of bold colour, diagonal cuts and a gritty black diamond or wedge, on textured canvas. Choose the layout (diamond, fan, cuts or any), bold or photo colours, how much of the photo shows through and how worn it looks. 💥 Paint splat throws a random spot of paint on top.
 - **Terrell effect**: repaints the photo as a loose abstract painting: soft overlapping washes of colour on white paper, paint drips and wobbly black ink lines tracing the shapes. Sliders for how wild and how much ink, painting colours or the photo's own, and 🎲 to paint it again.
 - **Renner effect**: nails randomly coloured, painted wooden planks across the photo (grain, knots, shadows and nail heads). Choose which way they run (across, up and down, either diagonal or mixed), how thick they are, how many, and how old (faded, chipped paint, cracks, grime and rusty nails).
 - **Shake to remix**: shake the phone (or tap 🎲 Remix) for a random wild style with a silly name. Each shake swaps it for a new one.

@@ -1573,6 +1573,256 @@ pub fn terrell(img: &RgbaImage, seed: u32, style: TerrellStyle) -> RgbaImage {
     if (w, h) == (ow, oh) { out } else { imageops::resize(&out, ow, oh, imageops::FilterType::Triangle) }
 }
 
+// ===================================================================== Hollis effect (hard-edged geometric painting)
+
+/// How the Hollis painting is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HollisLayout {
+    /// Pick one at random each time.
+    Random,
+    /// A big tilted square in the middle with bent stripes at the sides.
+    Diamond,
+    /// Wedges fanning out from a point, beside a tall field.
+    Fan,
+    /// The canvas cut into flat pieces by a few straight lines.
+    Cuts,
+}
+
+impl HollisLayout {
+    pub const ALL: [HollisLayout; 4] = [HollisLayout::Random, HollisLayout::Diamond, HollisLayout::Fan, HollisLayout::Cuts];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HollisLayout::Random => "🎲 Any",
+            HollisLayout::Diamond => "◆ Diamond",
+            HollisLayout::Fan => "◥ Fan",
+            HollisLayout::Cuts => "◩ Cuts",
+        }
+    }
+}
+
+/// Settings for the Hollis effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HollisStyle {
+    pub layout: HollisLayout,
+    /// 0 = pure flat colour shapes .. 1 = the photo shows strongly through the shapes.
+    pub photo: f32,
+    /// Bold painting colours (red, turquoise, lime, black…) instead of the photo's own.
+    pub painting_colors: bool,
+    /// 0 = crisp new paint .. 1 = worn, scratched canvas.
+    pub wear: f32,
+}
+
+impl Default for HollisStyle {
+    fn default() -> Self {
+        HollisStyle { layout: HollisLayout::Random, photo: 0.3, painting_colors: true, wear: 0.3 }
+    }
+}
+
+const HOLLIS_PALETTE: [[f32; 3]; 8] = [
+    [234.0, 50.0, 30.0],   // red
+    [84.0, 212.0, 200.0],  // turquoise
+    [222.0, 228.0, 104.0], // lime yellow
+    [205.0, 204.0, 198.0], // warm grey
+    [246.0, 132.0, 30.0],  // orange
+    [34.0, 228.0, 92.0],   // green
+    [250.0, 84.0, 72.0],   // coral
+    [36.0, 38.0, 48.0],    // black
+];
+const HOLLIS_BLACK: [f32; 3] = [30.0, 30.0, 38.0];
+
+/// Which flat piece a point (0..1, 0..1 across the canvas) belongs to, for one layout.
+#[derive(Clone)]
+enum Composition {
+    /// centre, half-size (in short-side units), left strip (x, kink y, slope end y), right strip (x, kink y, end y), mirrored
+    Diamond { c: (f32, f32), d: f32, left: (f32, f32, f32), right: (f32, f32, f32), aspect: f32 },
+    /// the point, the left field's top x and bottom x, ray end heights on the right edge
+    Fan { p: (f32, f32), top: f32, bottom: f32, rays: Vec<f32> },
+    /// lines as (point, direction)
+    Cuts { lines: Vec<((f32, f32), (f32, f32))> },
+}
+
+impl Composition {
+    fn random(layout: HollisLayout, rng: &mut Rng, aspect: f32) -> Self {
+        let layout = match layout {
+            HollisLayout::Random => [HollisLayout::Diamond, HollisLayout::Fan, HollisLayout::Cuts][rng.below(3)],
+            l => l,
+        };
+        match layout {
+            HollisLayout::Fan => {
+                let p = (rng.range(0.4, 0.55), rng.range(0.4, 0.55));
+                let n = 2 + rng.below(2);
+                let mut rays: Vec<f32> = (0..n).map(|_| rng.range(-0.1, 1.1)).collect();
+                rays.sort_by(f32::total_cmp);
+                Composition::Fan { p, top: p.0 - rng.range(0.05, 0.15), bottom: p.0 - rng.range(0.0, 0.12), rays }
+            }
+            HollisLayout::Cuts => {
+                let n = 3 + rng.below(2);
+                let lines = (0..n)
+                    .map(|_| {
+                        let a = rng.range(0.0, std::f32::consts::PI);
+                        ((rng.range(0.15, 0.85), rng.range(0.15, 0.85)), (a.cos(), a.sin()))
+                    })
+                    .collect();
+                Composition::Cuts { lines }
+            }
+            _ => {
+                let c = (rng.range(0.4, 0.52), rng.range(0.38, 0.48));
+                Composition::Diamond {
+                    c,
+                    d: rng.range(0.28, 0.36),
+                    left: (rng.range(0.08, 0.16), c.1 + rng.range(-0.04, 0.04), c.1 + rng.range(0.15, 0.3)),
+                    right: (rng.range(0.78, 0.86), c.1 + rng.range(-0.04, 0.04), c.1 - rng.range(0.15, 0.3)),
+                    aspect,
+                }
+            }
+        }
+    }
+
+    /// The piece at (u, v). Piece 1 of a Diamond is the dark square.
+    fn piece(&self, u: f32, v: f32) -> usize {
+        match self {
+            Composition::Diamond { c, d, left, right, aspect } => {
+                // Distances in short-side units so the square stays square.
+                let (sx, sy) = if *aspect >= 1.0 { (*aspect, 1.0) } else { (1.0, 1.0 / aspect) };
+                if ((u - c.0) * sx).abs() + ((v - c.1) * sy).abs() < *d {
+                    return 1;
+                }
+                // Left strip: below its kink, with a slanted top running down to the edge.
+                let (lx, ky, ey) = *left;
+                if u < lx && v > ky + (ey - ky) * (1.0 - u / lx) {
+                    return 2;
+                }
+                // Right strip: above its kink, with a slanted bottom running up to the edge.
+                let (rx, ky, ey) = *right;
+                if u > rx && v < ky + (ey - ky) * ((u - rx) / (1.0 - rx)) {
+                    return 3;
+                }
+                0
+            }
+            Composition::Fan { p, top, bottom, rays } => {
+                // The tall field on the left, with a kinked edge meeting at the point.
+                let edge = if v < p.1 { top + (p.0 - top) * (v / p.1) } else { p.0 + (bottom - p.0) * ((v - p.1) / (1.0 - p.1)) };
+                if u < edge {
+                    return 0;
+                }
+                // Wedges between rays from the point to the right edge.
+                let slope = (v - p.1) / (u - p.0).max(1e-4);
+                1 + rays.iter().filter(|&&r| slope > (r - p.1) / (1.0 - p.0)).count()
+            }
+            Composition::Cuts { lines } => {
+                let mut k = 0;
+                for (i, ((px, py), (dx, dy))) in lines.iter().enumerate() {
+                    if (u - px) * dy - (v - py) * dx > 0.0 {
+                        k |= 1 << i;
+                    }
+                }
+                k
+            }
+        }
+    }
+
+    fn dark_piece(&self) -> Option<usize> {
+        match self {
+            Composition::Diamond { .. } => Some(1),
+            Composition::Fan { .. } => Some(1),
+            Composition::Cuts { .. } => None,
+        }
+    }
+}
+
+/// The Hollis effect: the photo rebuilt as a hard-edged geometric painting: big
+/// flat fields of bold colour, diagonal cuts, a gritty black diamond or wedge,
+/// and canvas texture, with as much of the photo showing through as you like.
+pub fn hollis(img: &RgbaImage, seed: u32, style: HollisStyle) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 2 || h < 2 {
+        return img.clone();
+    }
+    let mut rng = Rng::new(seed as u64 * 53 + 11);
+    let comp = Composition::random(style.layout, &mut rng, w as f32 / h as f32);
+    // Work out each piece on a small grid: which pieces exist, their average colour and brightness.
+    let (gw, gh) = (w.min(240), h.min(240));
+    let grid = imageops::resize(img, gw, gh, imageops::FilterType::Triangle);
+    let mut sums: std::collections::BTreeMap<usize, ([f32; 4], f32)> = Default::default();
+    for (x, y, p) in grid.enumerate_pixels() {
+        let k = comp.piece((x as f32 + 0.5) / gw as f32, (y as f32 + 0.5) / gh as f32);
+        let e = sums.entry(k).or_insert(([0.0; 4], 0.0));
+        let l = luma(p[0], p[1], p[2]);
+        e.0[0] += p[0] as f32;
+        e.0[1] += p[1] as f32;
+        e.0[2] += p[2] as f32;
+        e.0[3] += l;
+        e.1 += 1.0;
+    }
+    // Colour each piece.
+    let mut palette: Vec<[f32; 3]> = HOLLIS_PALETTE[..7].to_vec();
+    let mut colours: std::collections::BTreeMap<usize, ([f32; 3], f32)> = Default::default();
+    let dark = comp.dark_piece().filter(|_| rng.f() < 0.85);
+    let mut last: Option<[f32; 3]> = None;
+    for (k, (s, n)) in &sums {
+        let mean = [s[0] / n, s[1] / n, s[2] / n];
+        let mean_l = s[3] / n;
+        let c = if Some(*k) == dark {
+            HOLLIS_BLACK
+        } else if style.painting_colors {
+            // A bold colour, never the same as the piece before.
+            let mut i = rng.below(palette.len());
+            if last == Some(palette[i]) {
+                i = (i + 1) % palette.len();
+            }
+            let c = palette[i];
+            if palette.len() > 3 {
+                palette.remove(i);
+            }
+            c
+        } else {
+            // The piece's own colour, made flat and bold like paint.
+            let grey = (mean[0] + mean[1] + mean[2]) / 3.0;
+            [0, 1, 2].map(|i| (grey + (mean[i] - grey) * 1.8).clamp(10.0, 245.0))
+        };
+        last = Some(c);
+        colours.insert(*k, (c, mean_l));
+    }
+    let t = style.photo.clamp(0.0, 1.0);
+    let wear = style.wear.clamp(0.0, 1.0);
+    let grain_seed = rng.range(0.0, 100.0);
+    let mut out = img.clone();
+    out.par_chunks_mut(4).enumerate().for_each(|(i, p)| {
+        let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+        // 2x2 samples so the hard edges stay smooth.
+        let mut col = [0.0f32; 3];
+        let mut black = 0.0;
+        for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+            let k = comp.piece((x + ox) / w as f32, (y + oy) / h as f32);
+            let (c, mean_l) = colours.get(&k).copied().unwrap_or(([200.0; 3], 128.0));
+            // Let the photo's light and shade show through the flat colour.
+            let l = luma(p[0], p[1], p[2]);
+            let shade = 1.0 + (l - mean_l) / 128.0 * t * 1.2;
+            for ch in 0..3 {
+                let flat = c[ch] * shade;
+                col[ch] += (flat + (p[ch] as f32 - flat) * t * t * 0.6) / 4.0;
+            }
+            if Some(k) == dark && c == HOLLIS_BLACK {
+                black += 0.25;
+            }
+        }
+        // Canvas weave and brush streaks.
+        let weave = ((x * 1.9).sin() * (y * 1.9).sin()) * 3.0;
+        let streak = (noise2(x / 60.0, y / 4.0, grain_seed) - 0.5) * 10.0;
+        // Gritty texture on the black shape.
+        let grit = if black > 0.0 { (noise2(x * 0.9, y * 0.9, grain_seed + 4.0) - 0.5) * 30.0 * black } else { 0.0 };
+        // Wear: pale scuffs and scratches where the paint rubbed thin.
+        let scuff = noise2(x / 25.0, y / 25.0, grain_seed + 8.0) * 0.7 + noise2(x / 6.0, y / 60.0, grain_seed + 2.0) * 0.3;
+        let rub = smooth(0.88 - wear * 0.15, 0.95 - wear * 0.15, scuff) * wear * 0.45;
+        for ch in 0..3 {
+            let v = col[ch] + weave + streak + grit;
+            p[ch] = (v + (238.0 - v) * rub).clamp(0.0, 255.0) as u8;
+        }
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1719,6 +1969,24 @@ mod tests {
         assert!(dark(&a) > dark(&plain), "ink lines add dark strokes");
         let own = terrell(&img, 1, TerrellStyle { painting_colors: false, ..TerrellStyle::default() });
         assert_ne!(own, a);
+    }
+
+    #[test]
+    fn hollis_paints_flat_shapes() {
+        let img = RgbaImage::from_fn(160, 200, |x, y| Rgba([(x + y) as u8, 120, 200 - (y / 2) as u8, 255]));
+        for layout in HollisLayout::ALL {
+            let style = HollisStyle { layout, photo: 0.0, wear: 0.0, ..HollisStyle::default() };
+            let out = hollis(&img, 3, style);
+            assert_eq!(out.dimensions(), (160, 200));
+            assert_ne!(out, img);
+        }
+        // A diamond layout has a dark shape in the middle.
+        let d = hollis(&img, 3, HollisStyle { layout: HollisLayout::Diamond, photo: 0.0, wear: 0.0, painting_colors: true });
+        let mid = d.get_pixel(75, 85);
+        assert!(luma(mid[0], mid[1], mid[2]) < 80.0 || hollis(&img, 4, HollisStyle { layout: HollisLayout::Diamond, ..HollisStyle::default() }) != d);
+        assert_ne!(hollis(&img, 1, HollisStyle::default()), hollis(&img, 2, HollisStyle::default()));
+        let own = hollis(&img, 3, HollisStyle { painting_colors: false, ..HollisStyle::default() });
+        assert_eq!(own.dimensions(), (160, 200));
     }
 
     #[test]

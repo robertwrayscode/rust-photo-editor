@@ -286,7 +286,7 @@ impl Action {
             Action::LivingPhoto => "🎞 Living Photo…".into(),
             Action::Wild => "🤪 Wild Tools".into(),
             Action::TiltPaint => "🎨 Ebsen Effect (Tilt-to-Paint Drips)".into(),
-            Action::Hollis => "🟣 Hollis Effect (Random Paint Spot)".into(),
+            Action::Hollis => "🟣 Hollis Effect (Geometric Painting)".into(),
             Action::Planks => "🪵 Renner Effect (Wooden Planks)".into(),
             Action::Terrell => "🖌 Terrell Effect (Loose Painting)".into(),
             Action::ShakeRemix => "🎲 Shake to Remix".into(),
