@@ -263,7 +263,7 @@ impl PhotoApp {
                 self.wild.hollis_seed = platform::random_seed();
                 self.wild.hollis_applied = None;
                 self.apply_hollis();
-                self.status = "🟣 Hollis effect! Pick a layout, or 🎲 for a new design. 💥 adds a random paint splat.".into();
+                self.status = "🟣 Hollis effect! Pick a layout, or 🎲 for a new design. 🟣 Hollis Dot adds a random paint spot.".into();
             }
             Action::Terrell => {
                 self.wild.panel = Panel::Terrell;
@@ -560,7 +560,7 @@ impl PhotoApp {
                 self.wild.hollis_seed = platform::random_seed();
                 again = true;
             }
-            if ui.button(egui::RichText::new("💥 Paint splat").size(16.0)).on_hover_text("Throw a random spot of paint on it").clicked() {
+            if ui.button(egui::RichText::new("🟣 Hollis Dot").size(16.0)).on_hover_text("Throw a random spot of paint on it").clicked() {
                 splat = true;
             }
         });
@@ -570,8 +570,8 @@ impl PhotoApp {
         if splat {
             self.cancel_dialog();
             let seed = platform::random_seed();
-            self.edit("Paint splat", |d| d.apply_to_active(|img| wild::hollis_spot(img, seed)));
-            self.status = "💥 Splat! Tap again for another, or Undo to remove it.".into();
+            self.edit("Hollis Dot", |d| d.apply_to_active(|img| wild::hollis_spot(img, seed)));
+            self.status = "🟣 Hollis Dot! Tap again for another, or Undo to remove it.".into();
         }
     }
 
