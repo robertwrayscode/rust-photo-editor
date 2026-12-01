@@ -6,6 +6,7 @@ pub mod document;
 pub mod fun;
 pub mod history;
 pub mod io;
+pub mod magic;
 pub mod tools;
 
 // The user interface, shared by the desktop, web and iPhone builds.

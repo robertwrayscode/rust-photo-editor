@@ -2,6 +2,8 @@
 //! picking files to open and handing finished files to the user.
 
 use std::sync::{Arc, Mutex};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsCast;
 
 /// What a picked photo is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +14,8 @@ pub enum Target {
     Layer,
     /// Add to the collage maker (several photos can be picked).
     Collage,
+    /// A photo whose colours to copy (colour match).
+    Reference,
 }
 
 /// A file the user picked, delivered back to the UI thread.
@@ -217,6 +221,80 @@ pub fn deliver(name: &str, bytes: &[u8]) -> Result<(), String> {
     a.set_download(name);
     a.click(); // the object URL is left alive so the download can finish
     Ok(())
+}
+
+/// Text pasted from the clipboard, waiting to be picked up by the UI.
+static PASTED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Text that arrived from [`paste_text`], if any.
+pub fn take_pasted() -> Option<String> {
+    PASTED.lock().ok()?.take()
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn set_pasted(text: String) {
+    if let Ok(mut p) = PASTED.lock() {
+        *p = Some(text);
+    }
+    if let Some(c) = REPAINT.get() {
+        c.request_repaint();
+    }
+}
+
+/// Web: read the clipboard (Safari shows a small "Paste" bubble to confirm). If the
+/// browser refuses, ask for the text in a box instead. The text arrives via [`take_pasted`].
+#[cfg(target_arch = "wasm32")]
+pub fn paste_text(question: &str) {
+    let ask = {
+        let question = question.to_string();
+        move || {
+            if let Some(Ok(Some(t))) = web_sys::window().map(|w| w.prompt_with_message(&question)) {
+                set_pasted(t);
+            }
+        }
+    };
+    let Some(window) = web_sys::window() else { return };
+    let clipboard = js_sys::Reflect::get(&window.navigator(), &"clipboard".into()).ok().filter(|c| !c.is_undefined());
+    let read = clipboard.as_ref().and_then(|c| js_sys::Reflect::get(c, &"readText".into()).ok()).and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+    match (clipboard, read) {
+        (Some(c), Some(f)) => match f.call0(&c).ok().and_then(|p| p.dyn_into::<js_sys::Promise>().ok()) {
+            Some(promise) => wasm_bindgen_futures::spawn_local(async move {
+                match wasm_bindgen_futures::JsFuture::from(promise).await.ok().and_then(|v| v.as_string()) {
+                    Some(t) if !t.trim().is_empty() => set_pasted(t),
+                    _ => ask(),
+                }
+            }),
+            None => ask(),
+        },
+        _ => ask(),
+    }
+}
+
+/// Elsewhere the text box itself is used for pasting.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn paste_text(_question: &str) {}
+
+/// Web on a phone: open the Share sheet with some text (to send by Messages etc.).
+/// Returns false if that isn't possible here (then copy it instead).
+#[cfg(target_arch = "wasm32")]
+pub fn share_text(text: &str) -> bool {
+    let Some(window) = web_sys::window() else { return false };
+    let nav = window.navigator();
+    if nav.max_touch_points() == 0 || !js_sys::Reflect::has(&nav, &"share".into()).unwrap_or(false) {
+        return false;
+    }
+    let data = web_sys::ShareData::new();
+    data.set_text(text);
+    let promise = nav.share_with_data(&data);
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+    });
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn share_text(_text: &str) -> bool {
+    false
 }
 
 // ---------------------------------------------------------------- iPhone app

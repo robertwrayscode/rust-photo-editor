@@ -64,6 +64,16 @@ cargo run --release -- photo.jpg # open a photo straight away
 - **Command palette** (Ctrl+K): type any command ("blur", "levels", "crop") instead of hunting through menus.
 - **Unsaved-changes guard** and a single-file layered project format.
 
+### ✨ Magic tools (tap ✨ Magic on a phone, or the Magic menu on desktop)
+
+- **Edit timeline**: a slider that scrubs back through every change like a video, with Play.
+- **Time machine**: make a photo look like it came from the 1920s, 50s, 70s, 80s (VHS) or 90s (disposable camera with date stamp).
+- **Color match**: pick any photo you love and copy its colours and mood onto yours.
+- **Smart crop**: best framing suggestions for Instagram square/portrait, stories, widescreen and 4×6, 5×7, 8×10 prints.
+- **Recipe codes**: turn your colour edits into a short `RPE1-…` code a friend can paste to get the same look.
+- **Secret message**: hide text (optionally with a password) inside a photo's pixels; it survives PNG files and is read back in this app.
+- **Living photo**: make clouds drift, water ripple, a waterfall pour or steam rise, and save it as a looping animated GIF.
+
 See [ROADMAP.md](ROADMAP.md) for what's next.
 
 ## Keyboard shortcuts
@@ -99,6 +109,8 @@ See [ROADMAP.md](ROADMAP.md) for what's next.
 | `src/fun.rs` | Looks, sky replacement, portrait blur, collages, stickers and text (pure image code, tested) |
 | `src/app.rs` | The user interface (egui) |
 | `src/app/fun_ui.rs` | The phone-friendly fun features' buttons, trays and dialogs |
+| `src/magic.rs` | Time machine, colour match, smart crop, recipe codes, secret messages, living photos (pure image code, tested) |
+| `src/app/magic_ui.rs` | The ✨ Magic bar, edit timeline and the magic features' windows |
 
 | `src/platform.rs` | Desktop vs. web differences (file picker, Share sheet / download) |
 | `index.html`, `web/` | Web page, Home Screen icons and app manifest for the browser build |
