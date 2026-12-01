@@ -1187,8 +1187,8 @@ pub fn planks(img: &RgbaImage, seed: u32) -> RgbaImage {
                 // Soft shadow on the lower side only.
                 if v > 0.0 {
                     let k = 0.45 * (1.0 - (v - half) / shadow);
-                    for c in 0..3 {
-                        p[c] = (p[c] as f32 * (1.0 - k)) as u8;
+                    for ch in p.iter_mut().take(3) {
+                        *ch = (*ch as f32 * (1.0 - k)) as u8;
                     }
                 }
                 return;
