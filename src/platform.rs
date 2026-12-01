@@ -3,11 +3,22 @@
 
 use std::sync::{Arc, Mutex};
 
+/// What a picked photo is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Open as the document.
+    Open,
+    /// Add as a new layer.
+    Layer,
+    /// Add to the collage maker (several photos can be picked).
+    Collage,
+}
+
 /// A file the user picked, delivered back to the UI thread.
 pub struct Picked {
     pub name: String,
     pub bytes: Vec<u8>,
-    pub as_layer: bool,
+    pub target: Target,
 }
 
 /// Files arrive asynchronously on the web, so they go through this shared inbox.
@@ -30,16 +41,17 @@ pub const IS_IOS: bool = cfg!(target_os = "ios");
 /// Web and iPhone: open via a photo picker, save via the Share sheet, keep memory use modest.
 pub const PHONE_FILES: bool = IS_WEB || IS_IOS;
 
-/// Show a file picker for images. The result lands in `inbox`.
+/// Show a file picker for images (several for the collage). The result lands in `inbox`.
 #[cfg(not(target_os = "ios"))]
-pub fn pick_image(inbox: &Inbox, as_layer: bool, ctx: &eframe::egui::Context) {
+pub fn pick_image(inbox: &Inbox, target: Target, ctx: &eframe::egui::Context) {
     let dialog = rfd::AsyncFileDialog::new().add_filter("Images", crate::io::OPEN_EXTENSIONS);
     let inbox = inbox.clone();
     let ctx = ctx.clone();
     let task = async move {
-        if let Some(file) = dialog.pick_file().await {
+        let files = if target == Target::Collage { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
+        for file in files {
             let bytes = file.read().await;
-            inbox.push(Picked { name: file.file_name(), bytes, as_layer });
+            inbox.push(Picked { name: file.file_name(), bytes, target });
             ctx.request_repaint();
         }
     };
@@ -84,6 +96,79 @@ pub fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// Phones: open the camera, and open the photo that was taken.
+pub const HAS_CAMERA: bool = PHONE_FILES;
+
+/// Web: a hidden `<input type=file capture>` opens the iPhone camera directly.
+#[cfg(target_arch = "wasm32")]
+pub fn take_photo(inbox: &Inbox, ctx: &eframe::egui::Context) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Some(input) = doc.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+    input.set_type("file");
+    input.set_accept("image/*");
+    let _ = input.set_attribute("capture", "environment");
+    let _ = input.set_attribute("style", "display:none");
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&input);
+    }
+    let (inbox, ctx, el) = (inbox.clone(), ctx.clone(), input.clone());
+    let on_change = Closure::once(move |_: web_sys::Event| {
+        if let Some(file) = el.files().and_then(|f| f.get(0)) {
+            let name = file.name();
+            let promise = file.array_buffer();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(promise).await {
+                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                    inbox.push(Picked { name, bytes, target: Target::Open });
+                    ctx.request_repaint();
+                }
+            });
+        }
+        el.remove();
+    });
+    input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+    on_change.forget();
+    input.click();
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub fn take_photo(_inbox: &Inbox, _ctx: &eframe::egui::Context) {}
+
+/// A file whose Share sheet couldn't open (Safari only allows it straight after a tap,
+/// and big photos can take longer than that to prepare). The app then shows a
+/// "Share" button that tries again instantly.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+static SHARE_RETRY: std::sync::Mutex<Option<(String, Vec<u8>)>> = std::sync::Mutex::new(None);
+static REPAINT: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+
+/// Let platform code wake the UI up.
+pub fn init(ctx: &eframe::egui::Context) {
+    let _ = REPAINT.set(ctx.clone());
+}
+
+/// Name of a file waiting for a second tap to share, if any.
+pub fn share_waiting() -> Option<String> {
+    SHARE_RETRY.lock().ok()?.as_ref().map(|(n, _)| n.clone())
+}
+
+/// Try the Share sheet again (call straight from a button tap).
+pub fn share_again() {
+    let pending = SHARE_RETRY.lock().ok().and_then(|mut p| p.take());
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+    if let Some((name, bytes)) = pending {
+        let _ = deliver(&name, &bytes);
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    drop(pending);
+}
+
+pub fn forget_share() {
+    if let Ok(mut p) = SHARE_RETRY.lock() {
+        *p = None;
+    }
+}
+
 /// Web: hand a finished file to the user. On iPhone this opens the Share sheet
 /// (so "Save Image" puts it in Photos); elsewhere it downloads the file.
 #[cfg(target_arch = "wasm32")]
@@ -104,8 +189,20 @@ pub fn deliver(name: &str, bytes: &[u8]) -> Result<(), String> {
     // Only use the share sheet on touch devices; desktop browsers just download.
     if touch && js_sys::Reflect::has(&nav, &"canShare".into()).unwrap_or(false) && nav.can_share_with_data(&share) {
         let promise = nav.share_with_data(&share);
+        let retry = (name.to_string(), bytes.to_vec());
         wasm_bindgen_futures::spawn_local(async move {
-            let _ = wasm_bindgen_futures::JsFuture::from(promise).await; // cancelled is fine
+            if let Err(e) = wasm_bindgen_futures::JsFuture::from(promise).await {
+                // Cancelled by the user is fine; "not allowed" means the tap was too long ago.
+                let kind = js_sys::Reflect::get(&e, &"name".into()).ok().and_then(|n| n.as_string()).unwrap_or_default();
+                if kind != "AbortError" {
+                    if let Ok(mut p) = SHARE_RETRY.lock() {
+                        *p = Some(retry);
+                    }
+                    if let Some(c) = REPAINT.get() {
+                        c.request_repaint();
+                    }
+                }
+            }
         });
         return Ok(());
     }
@@ -129,20 +226,26 @@ pub fn deliver(name: &str, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Inbox, Picked};
+    use super::{Inbox, Picked, Target};
     use std::ffi::{CStr, c_char};
     use std::sync::Mutex;
 
     unsafe extern "C" {
-        fn ios_pick_image(as_layer: bool);
+        fn ios_pick_images(limit: i32);
+        fn ios_take_photo();
         fn ios_share_file(name: *const c_char, bytes: *const u8, len: usize);
     }
 
-    static PENDING: Mutex<Option<(Inbox, eframe::egui::Context)>> = Mutex::new(None);
+    static PENDING: Mutex<Option<(Inbox, eframe::egui::Context, Target)>> = Mutex::new(None);
 
-    pub fn pick_image(inbox: &Inbox, as_layer: bool, ctx: &eframe::egui::Context) {
-        *PENDING.lock().unwrap() = Some((inbox.clone(), ctx.clone()));
-        unsafe { ios_pick_image(as_layer) };
+    pub fn pick_image(inbox: &Inbox, target: Target, ctx: &eframe::egui::Context) {
+        *PENDING.lock().unwrap() = Some((inbox.clone(), ctx.clone(), target));
+        unsafe { ios_pick_images(if target == Target::Collage { 9 } else { 1 }) };
+    }
+
+    pub fn take_photo(inbox: &Inbox, ctx: &eframe::egui::Context) {
+        *PENDING.lock().unwrap() = Some((inbox.clone(), ctx.clone(), Target::Open));
+        unsafe { ios_take_photo() };
     }
 
     pub fn deliver(name: &str, bytes: &[u8]) -> Result<(), String> {
@@ -151,19 +254,20 @@ mod ios {
         Ok(())
     }
 
-    /// Called by the Objective-C shell when the user picked a photo.
+    /// Called by the Objective-C shell when the user picked (or took) a photo.
+    /// `_as_layer` is unused: the purpose was remembered when the picker opened.
     ///
     /// # Safety
     /// `name` must be a valid C string and `bytes` must point to `len` readable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn photo_editor_receive_file(name: *const c_char, bytes: *const u8, len: usize, as_layer: bool) {
+    pub unsafe extern "C" fn photo_editor_receive_file(name: *const c_char, bytes: *const u8, len: usize, _as_layer: bool) {
         if name.is_null() || bytes.is_null() {
             return;
         }
         let name = unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned();
         let bytes = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
-        if let Some((inbox, ctx)) = PENDING.lock().unwrap().as_ref() {
-            inbox.push(Picked { name, bytes, as_layer });
+        if let Some((inbox, ctx, target)) = PENDING.lock().unwrap().as_ref() {
+            inbox.push(Picked { name, bytes, target: *target });
             ctx.request_repaint();
         }
     }
@@ -181,4 +285,4 @@ mod ios {
 }
 
 #[cfg(target_os = "ios")]
-pub use ios::{deliver, pick_image};
+pub use ios::{deliver, pick_image, take_photo};

@@ -49,6 +49,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # Needed for the Camera button
+        NSCameraUsageDescription: Take a photo to edit it straight away.
         # Needed for "Save Image" in the Share sheet
         NSPhotoLibraryAddUsageDescription: Save your edited photos to your photo library.
         # The app uses no custom encryption (skips a TestFlight question)
@@ -57,7 +59,7 @@ targets:
       base:
         PRODUCT_NAME: PhotoEditor
         PRODUCT_BUNDLE_IDENTIFIER: com.robertwray.rustphotoeditor
-        MARKETING_VERSION: "0.2.0"
+        MARKETING_VERSION: "0.3.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic

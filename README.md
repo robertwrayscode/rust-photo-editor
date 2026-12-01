@@ -15,9 +15,16 @@ Every push to `main` builds the app for all three systems. Open the **Actions** 
 Open **https://robertwrayscode.github.io/rust-photo-editor/** in Safari, tap the Share button, then
 **Add to Home Screen**. It opens full screen with its own icon, like an app.
 
-- Tap **📂 Open** to pick a photo from your library.
+- Tap **📂 Open** to pick a photo from your library, or **📷 Camera** to take one and edit it straight away.
 - One finger paints or uses the current tool; **pinch** to zoom and **drag with two fingers** to move around.
-- **📤 Save photo** opens the Share sheet; choose **Save Image** to put the edited photo in Photos.
+- **Tap with two fingers to undo**, three fingers to redo.
+- **📤 Share** sends the photo straight to the Share sheet: Messages, Instagram, or **Save Image** for Photos.
+- **🎨 Filters**: a strip of one-tap looks (Vivid, Vintage, Cinematic, Noir…). Tap another to swap; a slider sets the strength.
+- **😀 Stickers** and **🔤 Text**: drag into place, pinch to resize, twist to rotate, then tap ✔ Done.
+- **✍ Draw**: doodle with your finger on its own layer, with quick colour dots.
+- **🖼 Collage**: pick several photos, choose a layout, spacing, rounded corners and background.
+- **🌅 Sky**: swap a dull sky for a sunset, golden hour, stormy or starry sky.
+- **👤 Blur background**: portrait-style blur that keeps the person in the middle sharp.
 - **Save** (File menu) keeps a layered `.rpe` project in Files.
 - Very large photos are reduced to 4096 pixels on the longest side to fit in phone memory.
 
@@ -89,7 +96,9 @@ See [ROADMAP.md](ROADMAP.md) for what's next.
 | `src/tools.rs` | Brush engine, fill, gradient, shapes, magic wand |
 | `src/history.rs` | Undo/redo |
 | `src/io.rs` | Image formats and the `.rpe` project format |
+| `src/fun.rs` | Looks, sky replacement, portrait blur, collages, stickers and text (pure image code, tested) |
 | `src/app.rs` | The user interface (egui) |
+| `src/app/fun_ui.rs` | The phone-friendly fun features' buttons, trays and dialogs |
 
 | `src/platform.rs` | Desktop vs. web differences (file picker, Share sheet / download) |
 | `index.html`, `web/` | Web page, Home Screen icons and app manifest for the browser build |

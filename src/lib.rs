@@ -3,6 +3,7 @@
 pub mod adjust;
 pub mod blend;
 pub mod document;
+pub mod fun;
 pub mod history;
 pub mod io;
 pub mod tools;

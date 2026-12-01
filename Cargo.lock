@@ -3262,12 +3262,16 @@ dependencies = [
 name = "rust-photo-editor"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "eframe",
+ "egui",
+ "epaint_default_fonts",
  "image",
  "js-sys",
  "log",
  "rayon",
  "rfd",
+ "tiny-skia",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

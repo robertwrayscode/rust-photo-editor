@@ -16,7 +16,9 @@ use crate::{
 };
 use std::path::PathBuf;
 
-use crate::platform::{self, PHONE_FILES as IS_WEB, Inbox};
+use crate::platform::{self, PHONE_FILES as IS_WEB, Inbox, Target};
+
+mod fun_ui;
 
 const TILE: u32 = 1024;
 
@@ -159,6 +161,16 @@ enum Action {
     SwapColors,
     ResetColors,
     SelectTool(Tool),
+    // Fun, phone-friendly features (see fun_ui.rs)
+    Camera,
+    Share,
+    Looks,
+    Stickers,
+    AddText,
+    Doodle,
+    Collage,
+    Sky,
+    PortraitBlur,
 }
 
 fn adjustment_presets() -> Vec<Adjustment> {
@@ -231,6 +243,15 @@ impl Action {
             Action::SwapColors => "Swap Colors".into(),
             Action::ResetColors => "Reset Colors".into(),
             Action::SelectTool(t) => format!("Tool: {}", t.info().1),
+            Action::Camera => "📷 Take a Photo".into(),
+            Action::Share => "📤 Share Photo".into(),
+            Action::Looks => "🎨 Filter Looks".into(),
+            Action::Stickers => "😀 Stickers".into(),
+            Action::AddText => "🔤 Add Text…".into(),
+            Action::Doodle => "✍ Draw (Doodle Layer)".into(),
+            Action::Collage => "🖼 Collage Maker…".into(),
+            Action::Sky => "🌅 Replace Sky…".into(),
+            Action::PortraitBlur => "👤 Blur Background…".into(),
         }
     }
 
@@ -281,6 +302,7 @@ impl Action {
         v.extend(adjustment_presets().into_iter().map(Adjust));
         v.extend(filter_presets().into_iter().map(Adjust));
         v.extend(Tool::ALL.into_iter().map(SelectTool));
+        v.extend(PhotoApp::fun_menu_items());
         v
     }
 }
@@ -366,11 +388,14 @@ pub struct PhotoApp {
     gesture: bool,
     last_view: Option<Vec2>,
     last_title: String,
+    /// State of the fun features (looks, stickers, collage…).
+    fun: fun_ui::Fun,
 }
 
 impl PhotoApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        platform::init(&cc.egui_ctx);
         let mut app = Self {
             doc: Document::new(1280, 800, Rgba([255, 255, 255, 255])),
             history: History::new("New document"),
@@ -405,7 +430,7 @@ impl PhotoApp {
             modal: None,
             palette: None,
             status: if IS_WEB {
-                "Welcome! Tap 📂 to open a photo. Pinch to zoom, drag with two fingers to move around.".into()
+                "Welcome! Tap 📂 or 📷 to start. Pinch to zoom, two-finger tap to undo.".into()
             } else {
                 "Welcome! Open an image with Ctrl+O, or drop one onto the window. Ctrl+K finds any command.".into()
             },
@@ -420,6 +445,7 @@ impl PhotoApp {
             gesture: false,
             last_view: None,
             last_title: String::new(),
+            fun: fun_ui::Fun::default(),
         };
         if let Some(p) = open {
             app.open_path(&cc.egui_ctx, p);
@@ -441,6 +467,7 @@ impl PhotoApp {
         self.drag = Drag::None;
         self.dialog = None;
         self.clone_source = None;
+        self.fun_reset();
         let orig = self.doc.composite();
         let tiled = Tiled::new(ctx, "original", orig.width(), orig.height(), &|x, y| over_checker(&orig, x, y));
         self.original = Some((orig, tiled));
@@ -461,8 +488,12 @@ impl PhotoApp {
 
     /// Handle a file that arrived as bytes (web picker, web drag-and-drop).
     fn open_picked(&mut self, ctx: &Context, picked: platform::Picked) {
-        let platform::Picked { name, bytes, as_layer } = picked;
-        if as_layer {
+        let platform::Picked { name, bytes, target } = picked;
+        if target == Target::Collage {
+            self.receive_collage(ctx, &name, &bytes);
+            return;
+        }
+        if target == Target::Layer {
             match io::decode(&bytes) {
                 Ok(img) => {
                     let img = limit_size(img, &mut self.status);
@@ -570,10 +601,13 @@ impl PhotoApp {
     }
 
     fn run(&mut self, ctx: &Context, a: Action) {
+        if self.run_fun(ctx, &a) {
+            return;
+        }
         match a {
             Action::New => self.modal = Some(Modal::New { w: self.doc.width, h: self.doc.height, transparent: false }),
-            Action::Open if IS_WEB => platform::pick_image(&self.inbox, false, ctx),
-            Action::OpenAsLayer if IS_WEB => platform::pick_image(&self.inbox, true, ctx),
+            Action::Open if IS_WEB => platform::pick_image(&self.inbox, Target::Open, ctx),
+            Action::OpenAsLayer if IS_WEB => platform::pick_image(&self.inbox, Target::Layer, ctx),
             Action::Save | Action::SaveAs if IS_WEB => self.deliver("rpe"),
             Action::Export if IS_WEB => self.modal = Some(Modal::Export),
             Action::Quit if IS_WEB => {}
@@ -676,6 +710,7 @@ impl PhotoApp {
                 self.bg = [255, 255, 255, 255];
             }
             Action::SelectTool(t) => self.set_tool(t),
+            _ => {} // fun actions are handled by run_fun
         }
     }
 
@@ -688,6 +723,7 @@ impl PhotoApp {
     }
 
     fn cancel_dialog(&mut self) {
+        self.cancel_effect();
         if let Some(d) = self.dialog.take()
             && d.applied.is_some() {
                 self.doc.active_layer_mut().pixels = d.original;
@@ -769,6 +805,7 @@ impl PhotoApp {
     fn refresh(&mut self, ctx: &Context) {
         let size_changed = self.display.as_ref().is_none_or(|t| t.size != (self.doc.width, self.doc.height));
         if self.full_refresh || size_changed {
+            self.fun.version += 1;
             self.canvas = self.doc.composite();
             let c = &self.canvas;
             self.display = Some(Tiled::new(ctx, "canvas", c.width(), c.height(), &|x, y| over_checker(c, x, y)));
@@ -871,6 +908,11 @@ impl PhotoApp {
                 item(ui, Action::EdgeDetect, true);
                 item(ui, Action::Emboss, true);
             });
+            ui.menu_button("Fun", |ui| {
+                for a in PhotoApp::fun_menu_items() {
+                    item(ui, a, true);
+                }
+            });
             ui.menu_button("View", |ui| {
                 for a in [Action::ZoomIn, Action::ZoomOut, Action::Fit, Action::ActualSize] {
                     item(ui, a, true);
@@ -931,13 +973,16 @@ impl PhotoApp {
                 if ui.button("📂 Open").clicked() {
                     run = Some(Action::Open);
                 }
+                if ui.button("📤 Share").clicked() {
+                    run = Some(Action::Share);
+                }
                 if ui.add_enabled(can_undo, egui::Button::new("⟲ Undo")).clicked() {
                     run = Some(Action::Undo);
                 }
                 if ui.add_enabled(can_redo, egui::Button::new("⟳ Redo")).clicked() {
                     run = Some(Action::Redo);
                 }
-                if ui.button("📤 Save photo").clicked() {
+                if ui.button("💾 Save as…").clicked() {
                     run = Some(Action::Export);
                 }
                 if ui.button("✨ Enhance").clicked() {
@@ -966,6 +1011,9 @@ impl PhotoApp {
                 if self.tool != Tool::Pencil {
                     ui.add(egui::Slider::new(&mut self.brush.hardness, 0.0..=1.0).text("Hardness"));
                     ui.add(egui::Slider::new(&mut self.brush.flow, 0.01..=1.0).text("Flow"));
+                }
+                if matches!(self.tool, Tool::Brush | Tool::Pencil) {
+                    fun_ui::swatches(ui, &mut self.fg);
                 }
                 if self.tool == Tool::CloneStamp {
                     ui.toggle_value(&mut self.alt_mode, "📍 Set source").on_hover_text("Then tap the spot to copy from (or Alt+click)");
@@ -1169,7 +1217,10 @@ impl PhotoApp {
 
         // Two fingers: pinch to zoom and drag to pan. Cancels anything the first finger started.
         let touches = ui.ctx().input(|i| i.multi_touch()).filter(|m| m.num_touches >= 2);
-        if let Some(mt) = touches {
+        if let Some(mt) = touches.filter(|_| self.fun.placing.is_some()) {
+            self.gesture = true;
+            self.placing_gesture(&mt);
+        } else if let Some(mt) = touches {
             if !self.gesture {
                 if let Drag::Paint(_) | Drag::Move { .. } = std::mem::replace(&mut self.drag, Drag::None) {
                     self.history.discard_last(&mut self.doc);
@@ -1192,7 +1243,7 @@ impl PhotoApp {
             (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos(), i.key_down(Key::Space), i.modifiers.alt, i.pointer.middle_down())
         });
         let alt = alt_key || self.alt_mode;
-        if let Some(h) = hover.filter(|h| interact && rect.contains(*h)) {
+        if let Some(h) = hover.filter(|h| interact && rect.contains(*h) && self.fun.placing.is_none()) {
             let about = h - rect.center();
             if pinch != 1.0 {
                 self.zoom_about(pinch, Some(about));
@@ -1223,6 +1274,12 @@ impl PhotoApp {
             }
         if let Some(t) = &self.selection_tex {
             t.paint(&painter, origin, self.zoom, Color32::WHITE);
+        }
+
+        // A sticker or text being positioned takes over the pointer.
+        if self.fun.placing.is_some() {
+            self.placing_canvas(ui, &resp, origin, rect);
+            return;
         }
 
         // Cursor readout.
@@ -1816,7 +1873,7 @@ impl eframe::App for PhotoApp {
             let c = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok(bytes) = f.bytes_async().await {
-                    inbox.push(platform::Picked { name: f.path().to_string_lossy().into_owned(), bytes, as_layer: false });
+                    inbox.push(platform::Picked { name: f.path().to_string_lossy().into_owned(), bytes, target: Target::Open });
                     c.request_repaint();
                 }
             });
@@ -1831,6 +1888,9 @@ impl eframe::App for PhotoApp {
             self.modal = Some(Modal::ConfirmQuit);
         }
 
+        if let Some(a) = self.finger_taps(&ctx) {
+            self.run(&ctx, a);
+        }
         self.handle_shortcuts(&ctx);
         self.refresh(&ctx);
 
@@ -1863,12 +1923,16 @@ impl eframe::App for PhotoApp {
                 egui::ScrollArea::horizontal().id_salt("menu_scroll").show(ui, |ui| self.menu_bar(ui));
             });
             egui::Panel::top("quick").show(ui, |ui| self.quick_bar(ui));
+            egui::Panel::top("fun").show(ui, |ui| self.fun_bar(ui));
             egui::Panel::bottom("tools_row").show(ui, |ui| {
                 egui::ScrollArea::horizontal().id_salt("tools_scroll").show(ui, |ui| ui.horizontal(|ui| self.tool_buttons(ui)));
             });
             egui::Panel::bottom("options").show(ui, |ui| {
                 egui::ScrollArea::horizontal().id_salt("options_scroll").show(ui, |ui| self.options_bar(ui));
             });
+            if self.fun.tray != fun_ui::Tray::None {
+                egui::Panel::bottom("tray").show(ui, |ui| self.tray_ui(ui));
+            }
             if self.show_panels {
                 egui::Panel::right("panels").default_size(240.0).show(ui, |ui| self.right_panel(ui));
             }
@@ -1876,6 +1940,9 @@ impl eframe::App for PhotoApp {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
             egui::Panel::top("options").show(ui, |ui| self.options_bar(ui));
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+            if self.fun.tray != fun_ui::Tray::None {
+                egui::Panel::bottom("tray").show(ui, |ui| self.tray_ui(ui));
+            }
             egui::Panel::left("tools").resizable(false).default_size(52.0).show(ui, |ui| self.toolbox(ui));
             egui::Panel::right("panels").default_size(260.0).show(ui, |ui| self.right_panel(ui));
         }
@@ -1883,6 +1950,7 @@ impl eframe::App for PhotoApp {
 
         self.adjust_dialog(&ctx);
         self.modals(&ctx);
+        self.fun_windows(&ctx);
         self.command_palette(&ctx);
 
         // Upload any pixels changed this frame without waiting for the next input.
