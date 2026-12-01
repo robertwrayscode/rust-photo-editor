@@ -1,0 +1,1235 @@
+//! The "🤪 Wild" features: glitch art, shake-to-remix styles, voice edit commands,
+//! photo-to-music, photo mosaics, ghost blends, 3D pop layers and tilt-to-paint drips.
+//! Everything here is pure maths (no GUI, no sensors), so it is shared by the
+//! desktop, web and iPhone builds and tested headless.
+
+use crate::{
+    adjust,
+    document::Rect,
+    fun::{self, Look},
+    magic::Era,
+};
+use image::{GrayImage, Luma, Rgba, RgbaImage, imageops};
+use rayon::prelude::*;
+
+/// Small, fast, repeatable random numbers.
+#[derive(Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03 | 1)
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    /// 0.0 ..< 1.0
+    pub fn f(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.f()
+    }
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n.max(1) as u64) as usize
+    }
+}
+
+/// Brightness 0..=255 of a colour.
+fn luma(r: u8, g: u8, b: u8) -> f32 {
+    0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+}
+
+// ===================================================================== glitch art
+
+/// Broken-video-game look: torn rows, split colour channels, corrupted blocks,
+/// pixel-sorted streaks and scanlines. `amount` 0..=1.
+pub fn glitch(img: &RgbaImage, amount: f32, seed: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 4 || h < 4 {
+        return img.clone();
+    }
+    let a = amount.clamp(0.0, 1.0);
+    let mut rng = Rng::new(seed as u64 + 77);
+    let mut out = img.clone();
+    let row = |y: u32| (y * w * 4) as usize;
+
+    // 1. Torn rows: bands of the picture slide sideways.
+    let bands = 3 + (a * 22.0) as usize;
+    for _ in 0..bands {
+        let bh = ((h as f32 * rng.range(0.004, 0.05 + 0.05 * a)) as u32).max(1);
+        let y0 = rng.below(h as usize) as u32;
+        let shift = (rng.range(-1.0, 1.0) * a * w as f32 * 0.18) as i64;
+        for y in y0..(y0 + bh).min(h) {
+            let src = img.as_raw()[row(y)..row(y + 1)].to_vec();
+            let dst = &mut out.as_mut()[row(y)..row(y + 1)];
+            for x in 0..w as i64 {
+                let sx = (x - shift).rem_euclid(w as i64) as usize;
+                dst[x as usize * 4..x as usize * 4 + 4].copy_from_slice(&src[sx * 4..sx * 4 + 4]);
+            }
+        }
+    }
+
+    // 2. Pixel sorting: in a few bands, runs of mid-bright pixels are sorted by brightness.
+    let sorts = (a * 4.0).round() as usize;
+    for _ in 0..sorts {
+        let bh = ((h as f32 * rng.range(0.03, 0.12)) as u32).max(1);
+        let y0 = rng.below(h as usize) as u32;
+        for y in y0..(y0 + bh).min(h) {
+            let line = &mut out.as_mut()[row(y)..row(y + 1)];
+            let mut px: Vec<[u8; 4]> = line.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+            let bright = |p: &[u8; 4]| luma(p[0], p[1], p[2]);
+            let mut x = 0;
+            while x < px.len() {
+                if (60.0..230.0).contains(&bright(&px[x])) {
+                    let start = x;
+                    while x < px.len() && (60.0..230.0).contains(&bright(&px[x])) {
+                        x += 1;
+                    }
+                    px[start..x].sort_by(|p, q| bright(p).total_cmp(&bright(q)));
+                } else {
+                    x += 1;
+                }
+            }
+            for (c, p) in line.chunks_mut(4).zip(px) {
+                c.copy_from_slice(&p);
+            }
+        }
+    }
+
+    // 3. Corrupted blocks: rectangles copied from elsewhere with their colours swapped.
+    let blocks = (a * 14.0) as usize;
+    let snapshot = out.clone();
+    for _ in 0..blocks {
+        let bw = ((w as f32 * rng.range(0.03, 0.2)) as u32).max(2).min(w);
+        let bh = ((h as f32 * rng.range(0.01, 0.06)) as u32).max(2).min(h);
+        let (sx, sy) = (rng.below((w - bw + 1) as usize) as u32, rng.below((h - bh + 1) as usize) as u32);
+        let (dx, dy) = (rng.below((w - bw + 1) as usize) as u32, rng.below((h - bh + 1) as usize) as u32);
+        let swap = rng.below(3);
+        for y in 0..bh {
+            for x in 0..bw {
+                let p = snapshot.get_pixel(sx + x, sy + y);
+                let q = match swap {
+                    0 => Rgba([p[2], p[0], p[1], p[3]]),
+                    1 => Rgba([255 - p[0], p[1], 255 - p[2], p[3]]),
+                    _ => Rgba([p[1], p[2], p[0], p[3]]),
+                };
+                out.put_pixel(dx + x, dy + y, q);
+            }
+        }
+    }
+
+    // 4. RGB split and scanlines.
+    let split = (a * w as f32 * 0.012).round() as i64 + 1;
+    let torn = out.clone();
+    out.par_chunks_mut((w * 4) as usize).enumerate().for_each(|(y, line)| {
+        let src = &torn.as_raw()[y * w as usize * 4..(y + 1) * w as usize * 4];
+        let dark = if y % 3 == 0 { 1.0 - 0.18 * a } else { 1.0 };
+        for x in 0..w as i64 {
+            let rx = (x - split).clamp(0, w as i64 - 1) as usize;
+            let bx = (x + split).clamp(0, w as i64 - 1) as usize;
+            let i = x as usize * 4;
+            line[i] = (src[rx * 4] as f32 * dark) as u8;
+            line[i + 1] = (src[i + 1] as f32 * dark) as u8;
+            line[i + 2] = (src[bx * 4 + 2] as f32 * dark) as u8;
+        }
+    });
+    out
+}
+
+// ===================================================================== shake to remix
+
+/// One random wild style: a funny name plus the steps that make it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remix {
+    pub name: String,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Look(Look),
+    Era(Era, u32),
+    Glitch(f32, u32),
+    Hue(f32),
+    Duotone([u8; 3], [u8; 3]),
+    PopArt,
+    Mirror,
+    NeonEdges([u8; 3]),
+    Vignette(f32),
+    Invert,
+}
+
+const ADJECTIVES: [&str; 16] = [
+    "Neon", "Cosmic", "Electric", "Haunted", "Bubblegum", "Atomic", "Midnight", "Lava", "Disco", "Laser", "Galactic", "Toxic",
+    "Velvet", "Psychedelic", "Arcade", "Frozen",
+];
+const NOUNS: [&str; 16] = [
+    "Dream", "Storm", "Taco", "Unicorn", "Party", "Volcano", "Jellyfish", "Comet", "Robot", "Jungle", "Mirage", "Pizza", "Wizard",
+    "Thunder", "Carnival", "Dragon",
+];
+
+fn vivid(rng: &mut Rng) -> [u8; 3] {
+    let c = adjust::hsl_to_rgb([rng.f(), rng.range(0.7, 1.0), rng.range(0.4, 0.6)]);
+    [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8]
+}
+
+impl Remix {
+    /// A random style. The same seed always gives the same style.
+    pub fn random(seed: u32) -> Self {
+        let mut rng = Rng::new(seed as u64 * 31 + 5);
+        let name = format!("{} {}", ADJECTIVES[rng.below(16)], NOUNS[rng.below(16)]);
+        let mut steps = Vec::new();
+        // A colour step...
+        steps.push(match rng.below(5) {
+            0 => Step::Hue(rng.range(60.0, 300.0)),
+            1 => Step::Duotone(vivid(&mut rng), vivid(&mut rng)),
+            2 => Step::Look([Look::Vivid, Look::Pop, Look::Dreamy, Look::Cinematic, Look::Dramatic, Look::Retro][rng.below(6)]),
+            3 => Step::Era(Era::ALL[rng.below(Era::ALL.len())], rng.next_u64() as u32),
+            _ => Step::PopArt,
+        });
+        // ...then a twist...
+        steps.push(match rng.below(6) {
+            0 => Step::Glitch(rng.range(0.25, 0.6), rng.next_u64() as u32),
+            1 => Step::Mirror,
+            2 => Step::NeonEdges(vivid(&mut rng)),
+            3 => Step::Vignette(rng.range(40.0, 80.0)),
+            4 if rng.f() < 0.5 => Step::Invert,
+            _ => Step::Hue(rng.range(20.0, 60.0)),
+        });
+        // ...and sometimes a finishing touch.
+        if rng.f() < 0.35 {
+            steps.push(Step::Vignette(rng.range(20.0, 50.0)));
+        }
+        Remix { name, steps }
+    }
+
+    pub fn apply(&self, img: &RgbaImage) -> RgbaImage {
+        let mut out = img.clone();
+        for s in &self.steps {
+            out = match s {
+                Step::Look(l) => l.apply(&out),
+                Step::Era(e, seed) => e.apply(&out, *seed),
+                Step::Glitch(a, seed) => glitch(&out, *a, *seed),
+                Step::Hue(h) => adjust::hue_saturation(&out, *h, 25.0, 0.0),
+                Step::Duotone(a, b) => duotone(&out, *a, *b),
+                Step::PopArt => adjust::vibrance(&adjust::posterize(&out, 4), 60.0),
+                Step::Mirror => mirror(&out),
+                Step::NeonEdges(c) => neon_edges(&out, *c),
+                Step::Vignette(v) => adjust::vignette(&out, *v),
+                Step::Invert => adjust::invert(&out),
+            };
+        }
+        out
+    }
+}
+
+/// Dark parts take colour `a`, bright parts colour `b`.
+pub fn duotone(img: &RgbaImage, a: [u8; 3], b: [u8; 3]) -> RgbaImage {
+    let mut out = img.clone();
+    out.par_chunks_mut(4).for_each(|p| {
+        let t = luma(p[0], p[1], p[2]) / 255.0;
+        for c in 0..3 {
+            p[c] = (a[c] as f32 + (b[c] as f32 - a[c] as f32) * t) as u8;
+        }
+    });
+    out
+}
+
+/// Left half reflected onto the right half (a kaleidoscope-ish twin).
+pub fn mirror(img: &RgbaImage) -> RgbaImage {
+    let (w, _) = img.dimensions();
+    let mut out = img.clone();
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        if x >= w / 2 {
+            *p = *img.get_pixel(w - 1 - x, y);
+        }
+    }
+    out
+}
+
+/// Glowing coloured outlines over a darkened photo.
+pub fn neon_edges(img: &RgbaImage, color: [u8; 3]) -> RgbaImage {
+    let edges = fun::soft_blur(&adjust::edge_detect(img), 1.2);
+    let mut out = img.clone();
+    out.par_chunks_mut(4).zip(edges.par_chunks(4)).for_each(|(p, e)| {
+        let k = (luma(e[0], e[1], e[2]) / 255.0 * 2.5).min(1.0);
+        for c in 0..3 {
+            let dark = p[c] as f32 * 0.35;
+            p[c] = (dark + (color[c] as f32 + 60.0 - dark) * k).clamp(0.0, 255.0) as u8;
+        }
+    });
+    out
+}
+
+// ===================================================================== talk to edit
+
+/// One thing a spoken (or typed) command asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Voice {
+    Undo,
+    Redo,
+    Reset,
+    Edit(VoiceEdit, f32),
+}
+
+/// Picture edits the voice commands know. The number is how strong (1 = normal).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VoiceEdit {
+    Moody,
+    Brighter,
+    Darker,
+    Warmer,
+    Cooler,
+    Sunset,
+    Night,
+    BlackWhite,
+    Sepia,
+    Vintage,
+    Sharper,
+    Blur,
+    MoreColor,
+    LessColor,
+    MoreContrast,
+    LessContrast,
+    Glitch,
+    Invert,
+    Mirror,
+    Enhance,
+    Dreamy,
+    Cartoon,
+    Pink,
+    Green,
+}
+
+impl VoiceEdit {
+    pub fn name(self) -> &'static str {
+        match self {
+            VoiceEdit::Moody => "moodier",
+            VoiceEdit::Brighter => "brighter",
+            VoiceEdit::Darker => "darker",
+            VoiceEdit::Warmer => "warmer",
+            VoiceEdit::Cooler => "cooler",
+            VoiceEdit::Sunset => "sunset colours",
+            VoiceEdit::Night => "night time",
+            VoiceEdit::BlackWhite => "black & white",
+            VoiceEdit::Sepia => "sepia",
+            VoiceEdit::Vintage => "vintage",
+            VoiceEdit::Sharper => "sharper",
+            VoiceEdit::Blur => "blurrier",
+            VoiceEdit::MoreColor => "more colourful",
+            VoiceEdit::LessColor => "less colourful",
+            VoiceEdit::MoreContrast => "more contrast",
+            VoiceEdit::LessContrast => "less contrast",
+            VoiceEdit::Glitch => "glitched",
+            VoiceEdit::Invert => "inverted",
+            VoiceEdit::Mirror => "mirrored",
+            VoiceEdit::Enhance => "enhanced",
+            VoiceEdit::Dreamy => "dreamy",
+            VoiceEdit::Cartoon => "cartoon",
+            VoiceEdit::Pink => "pinker",
+            VoiceEdit::Green => "greener",
+        }
+    }
+
+    pub fn apply(self, img: &RgbaImage, k: f32) -> RgbaImage {
+        match self {
+            VoiceEdit::Moody => {
+                let a = adjust::exposure(img, -0.35 * k);
+                let a = adjust::brightness_contrast(&a, 0.0, 25.0 * k);
+                let a = adjust::hue_saturation(&a, 0.0, -30.0 * k, 0.0);
+                let a = adjust::temperature_tint(&a, -15.0 * k, 0.0);
+                adjust::vignette(&a, (45.0 * k).min(100.0))
+            }
+            VoiceEdit::Brighter => adjust::exposure(img, 0.45 * k),
+            VoiceEdit::Darker => adjust::exposure(img, -0.45 * k),
+            VoiceEdit::Warmer => adjust::temperature_tint(img, (30.0 * k).min(100.0), 0.0),
+            VoiceEdit::Cooler => adjust::temperature_tint(img, (-30.0 * k).max(-100.0), 0.0),
+            VoiceEdit::Sunset => {
+                let a = adjust::temperature_tint(img, (45.0 * k).min(100.0), (12.0 * k).min(100.0));
+                let a = adjust::vibrance(&a, 35.0 * k);
+                sunset_glow(&a, (0.45 * k).min(1.0))
+            }
+            VoiceEdit::Night => {
+                let a = adjust::exposure(img, -0.9 * k);
+                let a = adjust::hue_saturation(&a, 0.0, -35.0, 0.0);
+                adjust::temperature_tint(&a, (-45.0 * k).max(-100.0), 0.0)
+            }
+            VoiceEdit::BlackWhite => adjust::grayscale(img),
+            VoiceEdit::Sepia => adjust::sepia(img),
+            VoiceEdit::Vintage => Era::Seventies.apply(img, 7),
+            VoiceEdit::Sharper => adjust::unsharp_mask(img, 1.5, (1.0 * k).min(4.0), 2),
+            VoiceEdit::Blur => adjust::gaussian_blur(img, (img.width().max(img.height()) as f32 / 400.0 * k).max(1.0)),
+            VoiceEdit::MoreColor => adjust::vibrance(&adjust::hue_saturation(img, 0.0, 15.0 * k, 0.0), 40.0 * k),
+            VoiceEdit::LessColor => adjust::hue_saturation(img, 0.0, (-40.0 * k).max(-100.0), 0.0),
+            VoiceEdit::MoreContrast => adjust::brightness_contrast(img, 0.0, (30.0 * k).min(100.0)),
+            VoiceEdit::LessContrast => adjust::brightness_contrast(img, 0.0, (-30.0 * k).max(-100.0)),
+            VoiceEdit::Glitch => glitch(img, (0.5 * k).min(1.0), 11),
+            VoiceEdit::Invert => adjust::invert(img),
+            VoiceEdit::Mirror => imageops::flip_horizontal(img),
+            VoiceEdit::Enhance => adjust::auto_enhance(img),
+            VoiceEdit::Dreamy => Look::Dreamy.apply(img),
+            VoiceEdit::Cartoon => {
+                let flat = adjust::posterize(&fun::soft_blur(img, 1.5), 6);
+                let edges = adjust::edge_detect(img);
+                let mut out = adjust::vibrance(&flat, 40.0);
+                out.par_chunks_mut(4).zip(edges.par_chunks(4)).for_each(|(p, e)| {
+                    if luma(e[0], e[1], e[2]) > 70.0 {
+                        p[0] /= 5;
+                        p[1] /= 5;
+                        p[2] /= 5;
+                    }
+                });
+                out
+            }
+            VoiceEdit::Pink => adjust::temperature_tint(img, 5.0, (35.0 * k).min(100.0)),
+            VoiceEdit::Green => adjust::temperature_tint(img, 0.0, (-35.0 * k).max(-100.0)),
+        }
+    }
+}
+
+/// An orange-to-pink glow from the top of the picture, like a setting sun.
+fn sunset_glow(img: &RgbaImage, amount: f32) -> RgbaImage {
+    let h = img.height().max(1) as f32;
+    let mut out = img.clone();
+    out.enumerate_rows_mut().for_each(|(_, row)| {
+        for (_, y, p) in row {
+            let t = y as f32 / h;
+            let c = if t < 0.5 { [255.0, 120.0 + 60.0 * t, 60.0] } else { [255.0, 110.0, 120.0] };
+            let k = amount * (1.0 - t * 0.6) * 0.5;
+            for i in 0..3 {
+                // soft light-ish: tint mid-tones the most
+                let v = p[i] as f32;
+                p[i] = (v + (c[i] - v) * k * (1.0 - (v / 255.0 - 0.5).abs())).clamp(0.0, 255.0) as u8;
+            }
+        }
+    });
+    out
+}
+
+/// Words people use for each edit (checked in this order, longest phrases first).
+const PHRASES: &[(&str, Option<VoiceEdit>, i8)] = &[
+    // (phrase, edit, 0 = "less X" flips to the opposite edit / 1 = never flip)
+    ("blackwhite", Some(VoiceEdit::BlackWhite), 0),
+    ("grayscale", Some(VoiceEdit::BlackWhite), 0),
+    ("greyscale", Some(VoiceEdit::BlackWhite), 0),
+    ("monochrome", Some(VoiceEdit::BlackWhite), 0),
+    ("no color", Some(VoiceEdit::BlackWhite), 0),
+    ("no colour", Some(VoiceEdit::BlackWhite), 0),
+    ("sunset", Some(VoiceEdit::Sunset), 0),
+    ("golden hour", Some(VoiceEdit::Sunset), 0),
+    ("golden", Some(VoiceEdit::Sunset), 0),
+    ("night", Some(VoiceEdit::Night), 0),
+    ("moonlight", Some(VoiceEdit::Night), 0),
+    ("mood", Some(VoiceEdit::Moody), 0),
+    ("dramatic", Some(VoiceEdit::Moody), 0),
+    ("spooky", Some(VoiceEdit::Moody), 0),
+    ("gloomy", Some(VoiceEdit::Moody), 0),
+    ("bright", Some(VoiceEdit::Brighter), 0),
+    ("light", Some(VoiceEdit::Brighter), 0),
+    ("dark", Some(VoiceEdit::Darker), 0),
+    ("dim", Some(VoiceEdit::Darker), 0),
+    ("warm", Some(VoiceEdit::Warmer), 0),
+    ("hot", Some(VoiceEdit::Warmer), 0),
+    ("cool", Some(VoiceEdit::Cooler), 0),
+    ("cold", Some(VoiceEdit::Cooler), 0),
+    ("icy", Some(VoiceEdit::Cooler), 0),
+    ("blue", Some(VoiceEdit::Cooler), 0),
+    ("sepia", Some(VoiceEdit::Sepia), 0),
+    ("vintage", Some(VoiceEdit::Vintage), 0),
+    ("retro", Some(VoiceEdit::Vintage), 0),
+    ("old", Some(VoiceEdit::Vintage), 0),
+    ("sharp", Some(VoiceEdit::Sharper), 0),
+    ("crisp", Some(VoiceEdit::Sharper), 0),
+    ("clear", Some(VoiceEdit::Sharper), 0),
+    ("blur", Some(VoiceEdit::Blur), 0),
+    ("fuzzy", Some(VoiceEdit::Blur), 0),
+    ("soft", Some(VoiceEdit::Blur), 0),
+    ("colorful", Some(VoiceEdit::MoreColor), 0),
+    ("colourful", Some(VoiceEdit::MoreColor), 0),
+    ("vivid", Some(VoiceEdit::MoreColor), 0),
+    ("vibrant", Some(VoiceEdit::MoreColor), 0),
+    ("saturat", Some(VoiceEdit::MoreColor), 0),
+    ("punch", Some(VoiceEdit::MoreColor), 0),
+    ("less color", Some(VoiceEdit::LessColor), 1),
+    ("less colour", Some(VoiceEdit::LessColor), 1),
+    ("more color", Some(VoiceEdit::MoreColor), 1),
+    ("more colour", Some(VoiceEdit::MoreColor), 1),
+    ("muted", Some(VoiceEdit::LessColor), 0),
+    ("faded", Some(VoiceEdit::LessColor), 0),
+    ("dull", Some(VoiceEdit::LessColor), 0),
+    ("contrast", Some(VoiceEdit::MoreContrast), 0),
+    ("flat", Some(VoiceEdit::LessContrast), 0),
+    ("glitch", Some(VoiceEdit::Glitch), 0),
+    ("broken", Some(VoiceEdit::Glitch), 0),
+    ("invert", Some(VoiceEdit::Invert), 0),
+    ("negative", Some(VoiceEdit::Invert), 0),
+    ("mirror", Some(VoiceEdit::Mirror), 0),
+    ("flip", Some(VoiceEdit::Mirror), 0),
+    ("enhance", Some(VoiceEdit::Enhance), 0),
+    ("better", Some(VoiceEdit::Enhance), 0),
+    ("improve", Some(VoiceEdit::Enhance), 0),
+    ("fix", Some(VoiceEdit::Enhance), 0),
+    ("auto", Some(VoiceEdit::Enhance), 0),
+    ("dream", Some(VoiceEdit::Dreamy), 0),
+    ("cartoon", Some(VoiceEdit::Cartoon), 0),
+    ("comic", Some(VoiceEdit::Cartoon), 0),
+    ("pink", Some(VoiceEdit::Pink), 0),
+    ("purple", Some(VoiceEdit::Pink), 0),
+    ("green", Some(VoiceEdit::Green), 0),
+];
+
+fn opposite(e: VoiceEdit) -> Option<VoiceEdit> {
+    Some(match e {
+        VoiceEdit::Brighter => VoiceEdit::Darker,
+        VoiceEdit::Darker => VoiceEdit::Brighter,
+        VoiceEdit::Warmer => VoiceEdit::Cooler,
+        VoiceEdit::Cooler => VoiceEdit::Warmer,
+        VoiceEdit::MoreColor => VoiceEdit::LessColor,
+        VoiceEdit::LessColor => VoiceEdit::MoreColor,
+        VoiceEdit::MoreContrast => VoiceEdit::LessContrast,
+        VoiceEdit::LessContrast => VoiceEdit::MoreContrast,
+        VoiceEdit::Blur => VoiceEdit::Sharper,
+        VoiceEdit::Sharper => VoiceEdit::Blur,
+        _ => return None,
+    })
+}
+
+/// Understand a spoken or typed request such as "make it moodier and a bit warmer".
+/// Returns the steps in the order they were said (empty if nothing was understood).
+pub fn parse_voice(text: &str) -> Vec<Voice> {
+    // "black and white" must survive splitting the sentence at "and".
+    let lower = text.to_lowercase().replace(['.', '!', '?', ';'], ",").replace("black and white", "blackwhite").replace("black & white", "blackwhite");
+    let mut out = Vec::new();
+    for clause in lower.split([',']).flat_map(|c| c.split(" and ")).flat_map(|c| c.split(" then ")) {
+        let c = format!(" {} ", clause.trim());
+        if c.trim().is_empty() {
+            continue;
+        }
+        if c.contains(" undo") || c.contains("go back") || c.contains("take that back") || c.contains("take it back") {
+            out.push(Voice::Undo);
+            continue;
+        }
+        if c.contains(" redo") {
+            out.push(Voice::Redo);
+            continue;
+        }
+        if c.contains("start over") || c.contains(" reset") || c.contains("original") {
+            out.push(Voice::Reset);
+            continue;
+        }
+        let mut k = 1.0;
+        for (w, m) in [
+            (" a lot", 1.8),
+            (" much ", 1.6),
+            (" very ", 1.6),
+            (" really ", 1.6),
+            (" super ", 1.8),
+            (" way ", 1.8),
+            (" extra ", 1.6),
+            (" a bit", 0.5),
+            (" a little", 0.5),
+            (" slightly", 0.5),
+            (" tiny", 0.4),
+            (" touch ", 0.5),
+        ] {
+            if c.contains(w) {
+                k = m;
+            }
+        }
+        let less = c.contains(" less ") || c.contains(" not so ") || c.contains(" not as ") || c.contains(" fewer ") || c.contains(" too ");
+        let mut found: Vec<VoiceEdit> = Vec::new();
+        let mut rest = c.clone();
+        for (phrase, edit, fixed) in PHRASES {
+            if let Some(i) = rest.find(phrase) {
+                // Blank out the phrase so "black and white" doesn't also count as "white"/"bright".
+                rest.replace_range(i..i + phrase.len(), &" ".repeat(phrase.len()));
+                if let Some(e) = edit {
+                    let e = if less && *fixed == 0 { opposite(*e).unwrap_or(*e) } else { *e };
+                    if !found.contains(&e) {
+                        found.push(e);
+                    }
+                }
+            }
+        }
+        // Keep them in spoken order.
+        found.sort_by_key(|e| PHRASES.iter().filter(|(_, x, _)| x.is_some_and(|x| x == *e || opposite(x) == Some(*e))).filter_map(|(p, _, _)| c.find(p)).min().unwrap_or(usize::MAX));
+        out.extend(found.into_iter().map(|e| Voice::Edit(e, k)));
+    }
+    out
+}
+
+// ===================================================================== photo to music
+
+/// How a tune sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timbre {
+    /// Soft and round (warm photos).
+    Flute,
+    /// Bright bells (cool photos).
+    Bells,
+    /// Plucked strings (colourful photos).
+    Pluck,
+}
+
+/// A short tune "read" from a photo, left to right.
+#[derive(Clone, Debug)]
+pub struct Tune {
+    /// One melody note (MIDI number) per step, or a rest.
+    pub melody: Vec<Option<u8>>,
+    /// Loudness per step 0..=1.
+    pub loud: Vec<f32>,
+    /// A bass/chord root (MIDI) for every 4 steps.
+    pub bass: Vec<u8>,
+    pub step_secs: f32,
+    pub timbre: Timbre,
+    /// A friendly description, e.g. "Bright and happy, bells, 120 bpm".
+    pub mood: String,
+}
+
+impl Tune {
+    pub fn seconds(&self) -> f32 {
+        self.melody.len() as f32 * self.step_secs + 1.2
+    }
+}
+
+const STEPS: usize = 32;
+
+/// Turn a photo into a tune: each column is a note. Colour picks the pitch,
+/// brightness the octave and loudness, dark columns rest. Bright photos play in
+/// a major key, dark ones in a minor key.
+pub fn compose(img: &RgbaImage) -> Tune {
+    let grid = imageops::resize(img, STEPS as u32, 12, imageops::FilterType::Triangle);
+    let (mut tot_l, mut tot_s, mut warm) = (0.0f32, 0.0f32, 0.0f32);
+    let mut cols = Vec::new();
+    for x in 0..STEPS as u32 {
+        // The most colourful/bright spot in the column sets the note.
+        let (mut best, mut best_score, mut col_l) = ([0.0f32; 3], -1.0f32, 0.0f32);
+        for y in 0..12 {
+            let p = grid.get_pixel(x, y);
+            let hsl = adjust::rgb_to_hsl([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]);
+            col_l += hsl[2] / 12.0;
+            let score = hsl[1] * 0.6 + hsl[2] * 0.4 + (1.0 - y as f32 / 12.0) * 0.1;
+            if score > best_score {
+                best_score = score;
+                best = hsl;
+            }
+        }
+        tot_l += col_l;
+        tot_s += best[1];
+        let h = best[0] * 360.0;
+        warm += if !(60.0..300.0).contains(&h) { best[1] } else if (150.0..270.0).contains(&h) { -best[1] } else { 0.0 };
+        cols.push((best, col_l));
+    }
+    let n = STEPS as f32;
+    let (avg_l, avg_s, warm) = (tot_l / n, tot_s / n, warm / n);
+    let minor = avg_l < 0.42;
+    let scale: [u8; 5] = if minor { [0, 3, 5, 7, 10] } else { [0, 2, 4, 7, 9] };
+    let root: u8 = if minor { 57 } else { 60 }; // A minor / C major
+    let mut melody = Vec::new();
+    let mut loud = Vec::new();
+    let mut last: Option<u8> = None;
+    for (i, (hsl, col_l)) in cols.iter().enumerate() {
+        if *col_l < 0.07 || (hsl[2] < 0.12 && i % 2 == 1) {
+            melody.push(None);
+            loud.push(0.0);
+            continue;
+        }
+        let degree = ((hsl[0] * 10.0) as usize + (hsl[2] * 4.0) as usize) % 10;
+        let mut note = root + scale[degree % 5] + 12 * (degree / 5) as u8;
+        if hsl[2] > 0.75 {
+            note += 12;
+        }
+        // Repeated notes sound stuck: nudge to the next scale note.
+        if last == Some(note) && i % 4 != 0 {
+            note = root + scale[(degree + 1) % 5] + 12 * (((degree + 1) % 10) / 5) as u8;
+        }
+        last = Some(note);
+        melody.push(Some(note));
+        loud.push((0.45 + hsl[1] * 0.35 + col_l * 0.2).min(1.0));
+    }
+    // Chords: I–vi–IV–V style, chosen by each bar's colour.
+    let roots: [u8; 4] = if minor { [45, 41, 48, 43] } else { [48, 45, 41, 43] };
+    let bass = (0..STEPS / 4)
+        .map(|b| {
+            let h: f32 = cols[b * 4..b * 4 + 4].iter().map(|(c, _)| c[0]).sum::<f32>() / 4.0;
+            if b == 0 { roots[0] } else { roots[(h * 4.0) as usize % 4] }
+        })
+        .collect();
+    let bpm = 84.0 + avg_l * 50.0 + avg_s * 30.0;
+    let timbre = if avg_s > 0.45 {
+        Timbre::Pluck
+    } else if warm > 0.0 {
+        Timbre::Flute
+    } else {
+        Timbre::Bells
+    };
+    let feel = match (minor, avg_s > 0.35) {
+        (false, true) => "Bright and happy",
+        (false, false) => "Calm and gentle",
+        (true, true) => "Dark and dramatic",
+        (true, false) => "Mysterious",
+    };
+    let sound = match timbre {
+        Timbre::Flute => "flute",
+        Timbre::Bells => "bells",
+        Timbre::Pluck => "plucked strings",
+    };
+    Tune { melody, loud, bass, step_secs: 30.0 / bpm, timbre, mood: format!("{feel}, {sound}, {} bpm", bpm.round()) }
+}
+
+fn freq(midi: u8) -> f32 {
+    440.0 * 2f32.powf((midi as f32 - 69.0) / 12.0)
+}
+
+/// Render a tune to a WAV file (mono, 22 kHz, 16-bit).
+pub fn render_wav(t: &Tune) -> Vec<u8> {
+    const RATE: u32 = 22050;
+    let total = (t.seconds() * RATE as f32) as usize;
+    let mut buf = vec![0f32; total];
+    let step = (t.step_secs * RATE as f32) as usize;
+    let tau = std::f32::consts::TAU;
+    // Melody.
+    for (i, note) in t.melody.iter().enumerate() {
+        let Some(n) = note else { continue };
+        let f = freq(*n);
+        let len = (step as f32 * if t.timbre == Timbre::Flute { 1.6 } else { 3.0 }) as usize;
+        let start = i * step;
+        for s in 0..len.min(total.saturating_sub(start)) {
+            let tm = s as f32 / RATE as f32;
+            let ph = tau * f * tm;
+            let (v, env) = match t.timbre {
+                Timbre::Flute => {
+                    let attack = (tm / 0.04).min(1.0);
+                    let rel = 1.0 - s as f32 / len as f32;
+                    (ph.sin() + 0.15 * (2.0 * ph).sin() + 0.02 * (tm * 31.0).sin(), attack * rel.sqrt())
+                }
+                Timbre::Bells => (ph.sin() + 0.4 * (2.76 * ph).sin() * (-tm * 6.0).exp() + 0.2 * (5.4 * ph).sin() * (-tm * 9.0).exp(), (-tm * 3.0).exp()),
+                Timbre::Pluck => {
+                    let tri = 2.0 / std::f32::consts::PI * ph.sin().asin();
+                    (tri * 0.7 + 0.3 * (2.0 * ph).sin() * (-tm * 8.0).exp(), (-tm * 4.5).exp())
+                }
+            };
+            buf[start + s] += v * env * t.loud[i] * 0.32;
+        }
+    }
+    // Soft bass notes, one per bar.
+    for (b, root) in t.bass.iter().enumerate() {
+        let f = freq(*root);
+        let start = b * 4 * step;
+        let len = 4 * step;
+        for s in 0..len.min(total.saturating_sub(start)) {
+            let tm = s as f32 / RATE as f32;
+            let env = (tm / 0.05).min(1.0) * (1.0 - s as f32 / len as f32);
+            let v = (tau * f * tm).sin() + 0.3 * (tau * f * 1.5 * tm).sin();
+            buf[start + s] += v * env * 0.13;
+        }
+    }
+    // Normalise and fade out.
+    let peak = buf.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(0.01);
+    let gain = 0.85 / peak;
+    let fade = (RATE as f32 * 0.4) as usize;
+    let mut wav = Vec::with_capacity(44 + total * 2);
+    let data_len = (total * 2) as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for (i, v) in buf.iter().enumerate() {
+        let f = if i + fade > total { (total - i) as f32 / fade as f32 } else { 1.0 };
+        let s = (v * gain * f * 32767.0).clamp(-32768.0, 32767.0) as i16;
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
+// ===================================================================== mosaic
+
+/// A small square photo used as one mosaic piece.
+#[derive(Clone)]
+pub struct Tile {
+    pub img: RgbaImage,
+    avg: [f32; 3],
+}
+
+pub const TILE_SIZE: u32 = 72;
+
+fn average(img: &RgbaImage) -> [f32; 3] {
+    let mut s = [0.0f32; 3];
+    for p in img.pixels() {
+        for c in 0..3 {
+            s[c] += p[c] as f32;
+        }
+    }
+    let n = (img.width() * img.height()).max(1) as f32;
+    [s[0] / n, s[1] / n, s[2] / n]
+}
+
+impl Tile {
+    pub fn new(img: &RgbaImage) -> Self {
+        let img = fun::cover(img, TILE_SIZE, TILE_SIZE);
+        let avg = average(&img);
+        Tile { img, avg }
+    }
+}
+
+/// Mosaic pieces cut from one photo (when there are no others): different crops,
+/// zooms and colours of it.
+pub fn tiles_from_photo(img: &RgbaImage, count: usize) -> Vec<Tile> {
+    let (w, h) = img.dimensions();
+    let small = fun::cover(img, (w.min(h)).clamp(1, 512), (w.min(h)).clamp(1, 512));
+    let base = {
+        let (sw, sh) = img.dimensions();
+        let k = (600.0 / sw.max(sh) as f32).min(1.0);
+        imageops::resize(img, ((sw as f32 * k) as u32).max(1), ((sh as f32 * k) as u32).max(1), imageops::FilterType::Triangle)
+    };
+    let mut rng = Rng::new(9);
+    let mut tiles = vec![Tile::new(&small)];
+    let (bw, bh) = base.dimensions();
+    while tiles.len() < count {
+        let side = ((bw.min(bh) as f32) * rng.range(0.3, 0.9)) as u32;
+        let side = side.max(1);
+        let x = rng.below((bw - side + 1) as usize) as u32;
+        let y = rng.below((bh - side + 1) as usize) as u32;
+        let crop = imageops::crop_imm(&base, x, y, side, side).to_image();
+        let hue = (tiles.len() as f32 * 137.5) % 180.0 - 90.0;
+        let light = rng.range(-30.0, 30.0);
+        tiles.push(Tile::new(&adjust::hue_saturation(&crop, hue, 10.0, light)));
+    }
+    tiles
+}
+
+/// Rebuild `target` out of `tiles`, `across` pieces wide. `tint` 0..=1 shifts each
+/// piece's colours towards the spot it covers (higher = the picture shows more clearly).
+pub fn mosaic(target: &RgbaImage, tiles: &[Tile], across: u32, tint: f32) -> RgbaImage {
+    let (w, h) = target.dimensions();
+    if tiles.is_empty() || w == 0 || h == 0 {
+        return target.clone();
+    }
+    let cell = w.div_ceil(across.max(1)).max(2);
+    let (cols, rows) = (w.div_ceil(cell), h.div_ceil(cell));
+    let means = imageops::resize(target, cols, rows, imageops::FilterType::Triangle);
+    let pieces: Vec<RgbaImage> = tiles.par_iter().map(|t| imageops::resize(&t.img, cell, cell, imageops::FilterType::Triangle)).collect();
+    // Pick a piece for each cell: closest colour, but avoid repeating neighbours and over-used pieces.
+    let mut uses = vec![0u32; tiles.len()];
+    let mut grid = vec![0usize; (cols * rows) as usize];
+    let mut rng = Rng::new(3);
+    for y in 0..rows {
+        for x in 0..cols {
+            let m = means.get_pixel(x, y);
+            let left = (x > 0).then(|| grid[(y * cols + x - 1) as usize]);
+            let up = (y > 0).then(|| grid[((y - 1) * cols + x) as usize]);
+            let mut best = (f32::MAX, 0);
+            for (i, t) in tiles.iter().enumerate() {
+                let d: f32 = (0..3).map(|c| (t.avg[c] - m[c] as f32).powi(2)).sum::<f32>().sqrt();
+                let mut score = d + uses[i] as f32 * 2.0 + rng.f() * 6.0;
+                if Some(i) == left || Some(i) == up {
+                    score += 60.0;
+                }
+                if score < best.0 {
+                    best = (score, i);
+                }
+            }
+            grid[(y * cols + x) as usize] = best.1;
+            uses[best.1] += 1;
+        }
+    }
+    let mut out = RgbaImage::new(w, h);
+    out.par_chunks_mut((w * 4) as usize).enumerate().for_each(|(py, line)| {
+        let gy = py as u32 / cell;
+        let ty = py as u32 % cell;
+        for px in 0..w {
+            let gx = px / cell;
+            let i = grid[(gy * cols + gx) as usize];
+            let p = pieces[i].get_pixel(px % cell, ty);
+            let m = means.get_pixel(gx, gy);
+            let edge = px % cell == 0 || ty == 0;
+            for c in 0..3 {
+                let shifted = p[c] as f32 + (m[c] as f32 - tiles[i].avg[c]) * tint;
+                let v = if edge { shifted * 0.8 } else { shifted };
+                line[(px * 4) as usize + c] = v.clamp(0.0, 255.0) as u8;
+            }
+            line[(px * 4) as usize + 3] = 255;
+        }
+    });
+    out
+}
+
+// ===================================================================== ghost mode
+
+/// `mask` scaled and centre-cropped to `w` x `h` exactly as [`fun::cover`] does for images.
+fn cover_mask(mask: &GrayImage, w: u32, h: u32) -> GrayImage {
+    let (iw, ih) = mask.dimensions();
+    let k = (w as f32 / iw as f32).max(h as f32 / ih as f32);
+    let (nw, nh) = (((iw as f32 * k).ceil() as u32).max(w), ((ih as f32 * k).ceil() as u32).max(h));
+    let scaled = imageops::resize(mask, nw, nh, imageops::FilterType::Triangle);
+    imageops::crop_imm(&scaled, (nw - w) / 2, (nh - h) / 2, w, h).to_image()
+}
+
+/// A see-through ghost layer made from `ghost`, sized `w` x `h`. With `subject`
+/// (a mask of the person in `ghost`), only the person appears. The ghost is pale
+/// and bluish, fades out towards its feet and, with `glow`, has a soft halo.
+pub fn ghost_layer(w: u32, h: u32, ghost: &RgbaImage, subject: Option<&GrayImage>, opacity: f32, glow: bool) -> RgbaImage {
+    let img = fun::cover(ghost, w, h);
+    let mut alpha = match subject {
+        Some(m) => imageops::blur(&cover_mask(m, w, h), (w.max(h) as f32 / 300.0).max(1.0)),
+        None => GrayImage::from_pixel(w, h, Luma([255])),
+    };
+    // Fade towards the bottom, like a ghost's trailing body.
+    for (_, y, p) in alpha.enumerate_pixels_mut() {
+        let t = y as f32 / h.max(1) as f32;
+        let fade = if t < 0.45 { 1.0 } else { 1.0 - (t - 0.45) / 0.55 * 0.85 };
+        p[0] = (p[0] as f32 * fade) as u8;
+    }
+    let halo = if glow { Some(imageops::blur(&alpha, (w.max(h) as f32 / 60.0).max(2.0))) } else { None };
+    let o = opacity.clamp(0.0, 1.0);
+    let mut out = RgbaImage::new(w, h);
+    out.par_chunks_mut(4).enumerate().for_each(|(i, p)| {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let s = img.get_pixel(x, y);
+        let l = luma(s[0], s[1], s[2]);
+        // Pale, slightly blue, a little brighter than life.
+        let ghostly = [l * 0.55 + s[0] as f32 * 0.25 + 30.0, l * 0.6 + s[1] as f32 * 0.25 + 40.0, l * 0.6 + s[2] as f32 * 0.25 + 70.0];
+        let a = alpha.get_pixel(x, y)[0] as f32 / 255.0;
+        let hl = halo.as_ref().map_or(0.0, |hm| hm.get_pixel(x, y)[0] as f32 / 255.0);
+        let glow_a = (hl - a).max(0.0) * 0.8;
+        let total = (a + glow_a).min(1.0);
+        if total <= 0.0 {
+            return;
+        }
+        for c in 0..3 {
+            let v = (ghostly[c] * a + [215.0, 235.0, 255.0][c] * glow_a) / total;
+            p[c] = v.clamp(0.0, 255.0) as u8;
+        }
+        p[3] = (total * o * 255.0) as u8;
+    });
+    out
+}
+
+// ===================================================================== 3D pop
+
+/// The photo split into a background (with the subject's spot filled in) and the
+/// subject cut out on its own, so they can slide past each other when the phone tilts.
+pub struct PopLayers {
+    pub back: RgbaImage,
+    pub front: RgbaImage,
+    pub shadow: RgbaImage,
+}
+
+/// Split `img` using `subject` (255 = in front; any size, it is scaled to fit).
+pub fn pop_layers(img: &RgbaImage, subject: &GrayImage) -> PopLayers {
+    let (w, h) = img.dimensions();
+    let mask = imageops::resize(subject, w, h, imageops::FilterType::Triangle);
+    // Grow the hole a little so no outline of the subject is left in the background.
+    let grown = {
+        let b = imageops::blur(&mask, (w.max(h) as f32 / 150.0).max(1.5));
+        GrayImage::from_fn(w, h, |x, y| Luma([((b.get_pixel(x, y)[0] as f32 - 40.0) * 3.0).clamp(0.0, 255.0) as u8]))
+    };
+    // Fill the hole from its surroundings, row by row: each hidden pixel blends the
+    // nearest visible colours to its left and right (sky stays sky, grass stays grass).
+    let k = (200.0 / w.max(h) as f32).min(1.0);
+    let (sw, sh) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+    let small_img = imageops::resize(img, sw, sh, imageops::FilterType::Triangle);
+    let small_m = imageops::resize(&grown, sw, sh, imageops::FilterType::Triangle);
+    let mut fill_small = small_img.clone();
+    for y in 0..sh {
+        let hole = |x: u32| small_m.get_pixel(x, y)[0] > 40;
+        let mut x = 0;
+        while x < sw {
+            if !hole(x) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < sw && hole(x) {
+                x += 1;
+            }
+            let left = (start > 0).then(|| *small_img.get_pixel(start - 1, y));
+            let right = (x < sw).then(|| *small_img.get_pixel(x, y));
+            for i in start..x {
+                let t = (i - start + 1) as f32 / (x - start + 1) as f32;
+                let c = match (left, right) {
+                    (Some(l), Some(r)) => Rgba([0, 1, 2, 3].map(|c| (l[c] as f32 * (1.0 - t) + r[c] as f32 * t) as u8)),
+                    (Some(l), None) => l,
+                    (None, Some(r)) => r,
+                    (None, None) => Rgba([128, 128, 128, 255]),
+                };
+                fill_small.put_pixel(i, y, c);
+            }
+        }
+    }
+    // Soften the joins between rows.
+    let fill_small = imageops::blur(&fill_small, 1.2);
+    let fill = imageops::resize(&fill_small, w, h, imageops::FilterType::Triangle);
+    let mut back = img.clone();
+    back.par_chunks_mut(4).zip(fill.par_chunks(4)).zip(grown.par_iter()).for_each(|((p, f), m)| {
+        let t = *m as f32 / 255.0;
+        for c in 0..3 {
+            p[c] = (p[c] as f32 * (1.0 - t) + f[c] as f32 * t) as u8;
+        }
+        p[3] = 255;
+    });
+    // A firmer edge than the guessed mask, so no halo of background travels with the subject.
+    let firm = GrayImage::from_fn(w, h, |x, y| Luma([((mask.get_pixel(x, y)[0] as f32 - 100.0) * 2.4).clamp(0.0, 255.0) as u8]));
+    let soft = imageops::blur(&firm, (w.max(h) as f32 / 500.0).max(0.8));
+    let mut front = img.clone();
+    front.par_chunks_mut(4).zip(soft.par_iter()).for_each(|(p, m)| p[3] = ((p[3] as u32 * *m as u32) / 255) as u8);
+    let sh_mask = imageops::blur(&firm, (w.max(h) as f32 / 60.0).max(2.0));
+    let shadow = RgbaImage::from_fn(w, h, |x, y| Rgba([0, 0, 0, (sh_mask.get_pixel(x, y)[0] as f32 * 0.35) as u8]));
+    PopLayers { back, front, shadow }
+}
+
+/// One still of the 3D pop effect with the phone tilted by `(tx, ty)` (-1..=1).
+pub fn pop_frame(l: &PopLayers, tx: f32, ty: f32, depth: f32) -> RgbaImage {
+    let (w, h) = l.back.dimensions();
+    let d = w.min(h) as f32 * 0.04 * depth;
+    let place = |dst: &mut RgbaImage, src: &RgbaImage, zoom: f32, ox: f32, oy: f32| {
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        for (x, y, p) in dst.enumerate_pixels_mut() {
+            let sx = (x as f32 - cx - ox) / zoom + cx;
+            let sy = (y as f32 - cy - oy) / zoom + cy;
+            if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+                continue;
+            }
+            let q = *src.get_pixel(sx as u32, sy as u32);
+            crate::tools::paint_over(p, Rgba([q[0], q[1], q[2], 255]), q[3] as f32 / 255.0, false);
+        }
+    };
+    let mut out = RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 255]));
+    place(&mut out, &l.back, 1.1, -tx * d, -ty * d);
+    place(&mut out, &l.shadow, 1.04, tx * d * 0.6 + d * 0.2, ty * d * 0.6 + d * 0.35);
+    place(&mut out, &l.front, 1.04, tx * d, ty * d);
+    out
+}
+
+// ===================================================================== tilt to paint
+
+/// One running drop of wet paint.
+#[derive(Clone, Debug)]
+pub struct Drip {
+    pub x: f32,
+    pub y: f32,
+    vx: f32,
+    vy: f32,
+    /// How much paint is left (1 = full; the drip stops when it runs out).
+    pub paint: f32,
+    pub color: [u8; 3],
+    /// Width of the trail in pixels.
+    pub radius: f32,
+    wobble: f32,
+}
+
+impl Drip {
+    pub fn new(x: f32, y: f32, color: [u8; 3], radius: f32, seed: u32) -> Self {
+        Drip { x, y, vx: 0.0, vy: 0.0, paint: 1.0, color, radius, wobble: (seed % 1000) as f32 }
+    }
+}
+
+/// Paint a soft round blob into `layer`. Returns the area changed.
+pub fn blob(layer: &mut RgbaImage, x: f32, y: f32, r: f32, color: [u8; 3], opacity: f32) -> Option<Rect> {
+    let (w, h) = layer.dimensions();
+    let r = r.max(0.5);
+    let rect = Rect::from_corners((x - r - 1.0, y - r - 1.0), (x + r + 1.0, y + r + 1.0), w, h)?;
+    for py in rect.y..rect.y + rect.h {
+        for px in rect.x..rect.x + rect.w {
+            let d = ((px as f32 + 0.5 - x).powi(2) + (py as f32 + 0.5 - y).powi(2)).sqrt();
+            let a = (r - d + 0.5).clamp(0.0, 1.0) * opacity;
+            if a > 0.0 {
+                // Wet paint: slightly darker in the middle for a glossy, thick look.
+                let shade = 1.0 - 0.12 * (1.0 - d / r).max(0.0);
+                let c = Rgba([(color[0] as f32 * shade) as u8, (color[1] as f32 * shade) as u8, (color[2] as f32 * shade) as u8, 255]);
+                crate::tools::paint_over(layer.get_pixel_mut(px, py), c, a, false);
+            }
+        }
+    }
+    Some(rect)
+}
+
+/// Move every drip for `dt` seconds with `gravity` (screen directions, length 0..=1
+/// where 1 = phone held upright) and paint their trails into `layer`.
+/// Drips that run out of paint or leave the picture are removed. Returns the area changed.
+pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f32), dt: f32, time: f32) -> Option<Rect> {
+    let (w, h) = layer.dimensions();
+    let size = w.min(h) as f32;
+    let mut dirty: Option<Rect> = None;
+    let mut add = |r: Option<Rect>| {
+        if let Some(r) = r {
+            dirty = Some(crate::tools::union(dirty, r));
+        }
+    };
+    let g = (gravity.0.powi(2) + gravity.1.powi(2)).sqrt();
+    // Wet paint sticks until the slope is steep enough.
+    let pull = ((g - 0.12) / 0.88).clamp(0.0, 1.0);
+    let mut spawned = Vec::new();
+    for d in drips.iter_mut() {
+        let speed = size * 0.35 * pull * (0.4 + 0.6 * d.paint);
+        let (tx, ty) = if g > 0.0 { (gravity.0 / g * speed, gravity.1 / g * speed) } else { (0.0, 0.0) };
+        let follow = (dt * 5.0).min(1.0);
+        d.vx += (tx - d.vx) * follow;
+        d.vy += (ty - d.vy) * follow;
+        // A little side-to-side wander, like a real drip finding its way.
+        let wander = ((time * 2.3 + d.wobble).sin() + (time * 5.1 + d.wobble * 1.7).sin() * 0.5) * speed * 0.18;
+        let (nx, ny) = if g > 0.0 { (-gravity.1 / g, gravity.0 / g) } else { (0.0, 0.0) };
+        let (x0, y0) = (d.x, d.y);
+        d.x += (d.vx + nx * wander) * dt;
+        d.y += (d.vy + ny * wander) * dt;
+        let dist = ((d.x - x0).powi(2) + (d.y - y0).powi(2)).sqrt();
+        let r = d.radius * (0.45 + 0.55 * d.paint);
+        let n = (dist / (r * 0.4).max(0.5)).ceil().max(1.0) as usize;
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            add(blob(layer, x0 + (d.x - x0) * t, y0 + (d.y - y0) * t, r, d.color, 0.95));
+        }
+        if dist < 0.01 {
+            continue;
+        }
+        // Bigger drops run further.
+        d.paint -= dist / (size * (0.25 + d.radius / size * 6.0));
+        if d.paint > 0.55 && ((time * 7.0 + d.wobble).sin() > 0.995) {
+            let mut child = d.clone();
+            child.radius *= 0.6;
+            child.paint = d.paint * 0.6;
+            child.wobble += 3.3;
+            spawned.push(child);
+        }
+    }
+    drips.extend(spawned);
+    // The drop at the end of a finished drip leaves a little bead.
+    for d in drips.iter().filter(|d| d.paint <= 0.0) {
+        add(blob(layer, d.x, d.y, d.radius * 0.6, d.color, 0.95));
+    }
+    drips.retain(|d| d.paint > 0.0 && d.x > -d.radius && d.y > -d.radius && d.x < w as f32 + d.radius && d.y < h as f32 + d.radius);
+    dirty
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photo(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 255 / w) as u8, (y * 255 / h) as u8, ((x * 3 + y) % 256) as u8, 255]))
+    }
+
+    #[test]
+    fn glitch_changes_but_keeps_size() {
+        let img = photo(120, 90);
+        let g = glitch(&img, 0.7, 1);
+        assert_eq!(g.dimensions(), img.dimensions());
+        assert_ne!(g, img);
+        assert_eq!(glitch(&img, 0.7, 1), g, "same seed, same glitch");
+    }
+
+    #[test]
+    fn remixes_vary() {
+        let img = photo(64, 48);
+        let a = Remix::random(1);
+        let b = Remix::random(2);
+        assert!(a != b);
+        for s in 0..20 {
+            let r = Remix::random(s);
+            assert_eq!(r.apply(&img).dimensions(), (64, 48), "{}", r.name);
+        }
+    }
+
+    #[test]
+    fn voice_commands() {
+        use VoiceEdit::*;
+        let v = parse_voice("Make it moodier and a bit warmer");
+        assert_eq!(v, vec![Voice::Edit(Moody, 1.0), Voice::Edit(Warmer, 0.5)]);
+        assert_eq!(parse_voice("add sunset colors"), vec![Voice::Edit(Sunset, 1.0)]);
+        assert_eq!(parse_voice("black and white please"), vec![Voice::Edit(BlackWhite, 1.0)]);
+        assert_eq!(parse_voice("brighter and black and white"), vec![Voice::Edit(Brighter, 1.0), Voice::Edit(BlackWhite, 1.0)]);
+        assert_eq!(parse_voice("less bright"), vec![Voice::Edit(Darker, 1.0)]);
+        assert_eq!(parse_voice("less color"), vec![Voice::Edit(LessColor, 1.0)]);
+        assert_eq!(parse_voice("more colour please"), vec![Voice::Edit(MoreColor, 1.0)]);
+        assert_eq!(parse_voice("undo that"), vec![Voice::Undo]);
+        assert_eq!(parse_voice("make it way brighter, then sharpen it"), vec![Voice::Edit(Brighter, 1.8), Voice::Edit(Sharper, 1.0)]);
+        assert!(parse_voice("hello there").is_empty());
+        let img = photo(40, 30);
+        for e in [Moody, Sunset, Night, Cartoon, Glitch, Vintage, Pink] {
+            assert_eq!(e.apply(&img, 1.0).dimensions(), (40, 30));
+        }
+    }
+
+    #[test]
+    fn music_from_photo() {
+        let t = compose(&photo(200, 100));
+        assert_eq!(t.melody.len(), STEPS);
+        assert!(t.melody.iter().filter(|n| n.is_some()).count() > 8);
+        let wav = render_wav(&t);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert!(wav.len() > 44 + 22050 * 2 * 3);
+        // A black photo is quiet: mostly rests, in a minor key.
+        let dark = compose(&RgbaImage::from_pixel(50, 50, Rgba([3, 3, 3, 255])));
+        assert!(dark.melody.iter().all(|n| n.is_none()));
+        assert!(dark.mood.contains("Mysterious"));
+    }
+
+    #[test]
+    fn mosaic_uses_tiles() {
+        let img = photo(200, 150);
+        let tiles = tiles_from_photo(&img, 12);
+        assert_eq!(tiles.len(), 12);
+        let m = mosaic(&img, &tiles, 10, 0.5);
+        assert_eq!(m.dimensions(), (200, 150));
+        assert_ne!(m, img);
+    }
+
+    #[test]
+    fn ghost_is_see_through() {
+        let g = ghost_layer(80, 60, &photo(100, 100), None, 0.5, true);
+        assert_eq!(g.dimensions(), (80, 60));
+        assert!(g.pixels().all(|p| p[3] <= 128));
+        assert!(g.get_pixel(40, 5)[3] > 100);
+        assert!(g.get_pixel(40, 59)[3] < g.get_pixel(40, 5)[3]);
+    }
+
+    #[test]
+    fn pop_splits_subject() {
+        let img = photo(90, 60);
+        let mut mask = GrayImage::new(90, 60);
+        for y in 20..40 {
+            for x in 35..55 {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+        let l = pop_layers(&img, &mask);
+        assert_eq!(l.front.get_pixel(45, 30)[3], 255);
+        assert_eq!(l.front.get_pixel(5, 5)[3], 0);
+        assert_eq!(l.back.get_pixel(5, 5), img.get_pixel(5, 5));
+        assert_eq!(pop_frame(&l, 0.5, -0.5, 1.0).dimensions(), (90, 60));
+    }
+
+    #[test]
+    fn drips_run_downhill() {
+        let mut layer = RgbaImage::new(100, 100);
+        let mut drips = vec![Drip::new(50.0, 10.0, [255, 0, 0], 3.0, 1)];
+        for i in 0..30 {
+            step_drips(&mut drips, &mut layer, (0.0, 1.0), 1.0 / 30.0, i as f32 / 30.0);
+        }
+        assert!(layer.get_pixel(50, 10)[3] > 0);
+        // Paint went down, not up.
+        let below: u32 = (12..100).map(|y| (40..60).filter(|&x| layer.get_pixel(x, y)[3] > 0).count() as u32).sum();
+        let above: u32 = (0..6).map(|y| (40..60).filter(|&x| layer.get_pixel(x, y)[3] > 0).count() as u32).sum();
+        assert!(below > 20 && above == 0, "below {below} above {above}");
+        // Lying flat, nothing flows.
+        let mut flat = RgbaImage::new(100, 100);
+        let mut d2 = vec![Drip::new(50.0, 50.0, [0, 0, 255], 3.0, 2)];
+        for i in 0..30 {
+            step_drips(&mut d2, &mut flat, (0.0, 0.05), 1.0 / 30.0, i as f32 / 30.0);
+        }
+        assert!(flat.get_pixel(50, 70)[3] == 0);
+    }
+}
