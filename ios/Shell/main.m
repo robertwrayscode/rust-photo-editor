@@ -1,7 +1,7 @@
 // Thin iPhone shell around the Rust photo editor.
 //
 // main() hands control to Rust (eframe/winit run the app), and the two C functions
-// below give Rust access to the system photo picker and Share sheet.
+// below give Rust access to the camera, the system photo picker and the Share sheet.
 
 #import <UIKit/UIKit.h>
 #import <PhotosUI/PhotosUI.h>
@@ -46,43 +46,80 @@ static NSData *PEUprightImageData(NSData *data, NSString **extension) {
 }
 
 @interface PEPickerDelegate : NSObject <PHPickerViewControllerDelegate>
-@property (nonatomic) BOOL asLayer;
 @end
 
 @implementation PEPickerDelegate
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
     [picker dismissViewControllerAnimated:YES completion:nil];
-    NSItemProvider *provider = results.firstObject.itemProvider;
-    if (!provider) return;
-    BOOL asLayer = self.asLayer;
-    NSString *baseName = provider.suggestedName.length ? provider.suggestedName : @"Photo";
-    [provider loadDataRepresentationForTypeIdentifier:UTTypeImage.identifier
-                                    completionHandler:^(NSData *data, NSError *error) {
-        if (!data) return;
-        NSString *extension = @"jpg";
-        NSData *upright = PEUprightImageData(data, &extension);
-        if (!upright) return;
-        NSString *name = [NSString stringWithFormat:@"%@.%@", baseName, extension];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            photo_editor_receive_file(name.UTF8String, upright.bytes, upright.length, asLayer);
-        });
-    }];
+    for (PHPickerResult *result in results) {
+        NSItemProvider *provider = result.itemProvider;
+        NSString *baseName = provider.suggestedName.length ? provider.suggestedName : @"Photo";
+        [provider loadDataRepresentationForTypeIdentifier:UTTypeImage.identifier
+                                        completionHandler:^(NSData *data, NSError *error) {
+            if (!data) return;
+            NSString *extension = @"jpg";
+            NSData *upright = PEUprightImageData(data, &extension);
+            if (!upright) return;
+            NSString *name = [NSString stringWithFormat:@"%@.%@", baseName, extension];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                photo_editor_receive_file(name.UTF8String, upright.bytes, upright.length, false);
+            });
+        }];
+    }
 }
 @end
 
 static PEPickerDelegate *gPickerDelegate;
 
-void ios_pick_image(bool as_layer) {
+/// Show the Photos picker; `limit` > 1 lets the user choose several (for collages).
+void ios_pick_images(int32_t limit) {
     dispatch_async(dispatch_get_main_queue(), ^{
         PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
         config.filter = [PHPickerFilter imagesFilter];
-        config.selectionLimit = 1;
+        config.selectionLimit = limit;
         config.preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCurrent;
         PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
         if (!gPickerDelegate) gPickerDelegate = [[PEPickerDelegate alloc] init];
-        gPickerDelegate.asLayer = as_layer;
         picker.delegate = gPickerDelegate;
         [PETopViewController() presentViewController:picker animated:YES completion:nil];
+    });
+}
+
+// ---- Camera
+
+@interface PECameraDelegate : NSObject <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
+@end
+
+@implementation PECameraDelegate
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    UIImage *image = info[UIImagePickerControllerOriginalImage];
+    if (!image) return;
+    NSData *jpeg = UIImageJPEGRepresentation(image, 0.95);
+    NSString *extension = @"jpg";
+    NSData *upright = PEUprightImageData(jpeg, &extension);
+    if (!upright) return;
+    photo_editor_receive_file("Camera.jpg", upright.bytes, upright.length, false);
+}
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+static PECameraDelegate *gCameraDelegate;
+
+/// Open the camera (falls back to the Photos picker where there is none, e.g. the simulator).
+void ios_take_photo(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) {
+            ios_pick_images(1);
+            return;
+        }
+        UIImagePickerController *camera = [[UIImagePickerController alloc] init];
+        camera.sourceType = UIImagePickerControllerSourceTypeCamera;
+        if (!gCameraDelegate) gCameraDelegate = [[PECameraDelegate alloc] init];
+        camera.delegate = gCameraDelegate;
+        [PETopViewController() presentViewController:camera animated:YES completion:nil];
     });
 }
 

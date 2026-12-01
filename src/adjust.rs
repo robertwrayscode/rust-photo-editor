@@ -5,7 +5,7 @@ use image::{Rgba, RgbaImage, imageops};
 use rayon::prelude::*;
 
 /// Apply `f` to every pixel's RGB (0..=1), in parallel. Alpha is kept.
-fn map_rgb(img: &RgbaImage, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> RgbaImage {
+pub(crate) fn map_rgb(img: &RgbaImage, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> RgbaImage {
     let mut out = img.clone();
     out.par_chunks_mut(4).for_each(|p| {
         let rgb = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
@@ -17,7 +17,7 @@ fn map_rgb(img: &RgbaImage, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> RgbaImag
     out
 }
 
-fn luma(c: [f32; 3]) -> f32 {
+pub(crate) fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
@@ -293,7 +293,7 @@ pub fn add_noise(img: &RgbaImage, amount: f32, seed: u32) -> RgbaImage {
     out
 }
 
-fn hash(i: u32, salt: u32) -> f32 {
+pub(crate) fn hash(i: u32, salt: u32) -> f32 {
     let mut x = i.wrapping_mul(747_796_405).wrapping_add(salt.wrapping_mul(2_891_336_453));
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);
