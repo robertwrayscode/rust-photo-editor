@@ -14,7 +14,7 @@ that adds the system photo picker and Share sheet. You build it on a Mac with Xc
    ```sh
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
    source "$HOME/.cargo/env"
-   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+   rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
    brew install xcodegen
    ```
 4. Get the code and create the Xcode project:

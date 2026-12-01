@@ -12,22 +12,30 @@ fi
 
 cd "$(dirname "$0")/.."
 
-if [[ "${PLATFORM_NAME:-iphoneos}" == "iphonesimulator" ]]; then
-  if [[ "${NATIVE_ARCH:-arm64}" == "x86_64" ]]; then TARGET=x86_64-apple-ios; else TARGET=aarch64-apple-ios-sim; fi
-else
-  TARGET=aarch64-apple-ios
-fi
-rustup target add "$TARGET" >/dev/null 2>&1 || true
+# Build one library per CPU architecture Xcode asks for (the simulator can want
+# both Apple-silicon and Intel), then merge them into one file with lipo.
+if [[ "${CONFIGURATION:-Debug}" == "Release" ]]; then PROFILE=release; else PROFILE=ios-dev; fi
+# ios-dev: optimised even in Debug, because image processing is far too slow otherwise.
 
-if [[ "${CONFIGURATION:-Debug}" == "Release" ]]; then
-  cargo build -p photo-editor-ios --release --target "$TARGET"
-  OUT="target/$TARGET/release"
-else
-  # Optimised even in Debug: image processing is far too slow otherwise.
-  cargo build -p photo-editor-ios --profile ios-dev --target "$TARGET"
-  OUT="target/$TARGET/ios-dev"
-fi
+LIBS=()
+for ARCH in ${ARCHS:-arm64}; do
+  if [[ "${PLATFORM_NAME:-iphoneos}" == "iphonesimulator" ]]; then
+    case "$ARCH" in
+      x86_64) TARGET=x86_64-apple-ios ;;
+      *) TARGET=aarch64-apple-ios-sim ;;
+    esac
+  else
+    TARGET=aarch64-apple-ios
+  fi
+  rustup target add "$TARGET" >/dev/null 2>&1 || true
+  cargo build -p photo-editor-ios --profile "$PROFILE" --target "$TARGET"
+  LIBS+=("target/$TARGET/$PROFILE/libphoto_editor_ios.a")
+done
 
-# Put the library where the Xcode project looks for it.
+# Put the (merged) library where the Xcode project looks for it.
 mkdir -p target/ios-lib
-cp "$OUT/libphoto_editor_ios.a" target/ios-lib/libphoto_editor_ios.a
+if [[ ${#LIBS[@]} -gt 1 ]]; then
+  lipo -create "${LIBS[@]}" -output target/ios-lib/libphoto_editor_ios.a
+else
+  cp "${LIBS[0]}" target/ios-lib/libphoto_editor_ios.a
+fi
