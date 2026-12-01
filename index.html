@@ -113,5 +113,124 @@
       }
     })();
   </script>
+  <script>
+    // Phone sensors, voice and sound for the "Wild" features. The Rust app polls
+    // window.rpe each frame (see src/platform.rs).
+    window.rpe = (function () {
+      function wake() { if (window.rpe && window.rpe.wake) window.rpe.wake(); }
+      // ---- motion: tilt (gravity direction on screen) and shakes
+      var m = { state: "off", gx: 0, gy: 1, shakes: 0, armed: false, listening: false };
+      var lastShake = 0, prev = null;
+      function screenAngle() {
+        var a = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+        return a * Math.PI / 180;
+      }
+      function onOrient(e) {
+        if (e.beta == null || e.gamma == null) return;
+        if (m.state !== "on") { m.state = "on"; wake(); }
+        var x = Math.sin(e.gamma * Math.PI / 180), y = Math.sin(e.beta * Math.PI / 180);
+        var a = screenAngle(), c = Math.cos(a), s = Math.sin(a);
+        m.gx = x * c + y * s;
+        m.gy = -x * s + y * c;
+      }
+      function onMotion(e) {
+        var g = e.accelerationIncludingGravity;
+        if (!g || g.x == null) return;
+        if (m.state !== "on") { m.state = "on"; wake(); }
+        var now = Date.now();
+        if (prev) {
+          var jerk = Math.abs(g.x - prev.x) + Math.abs(g.y - prev.y) + Math.abs(g.z - prev.z);
+          if (jerk > 28 && now - lastShake > 1100) { lastShake = now; m.shakes++; wake(); }
+        }
+        prev = { x: g.x, y: g.y, z: g.z };
+      }
+      function listen() {
+        if (m.listening) return;
+        m.listening = true;
+        if (m.state !== "on") m.state = "waiting";
+        window.addEventListener("deviceorientation", onOrient);
+        window.addEventListener("devicemotion", onMotion);
+        // No readings at all (a computer, or sensors turned off): say so.
+        setTimeout(function () { if (m.state !== "on") { m.state = "none"; wake(); } }, 2500);
+      }
+      function ask() {
+        var DME = window.DeviceMotionEvent, DOE = window.DeviceOrientationEvent;
+        if (!DME && !DOE) { m.state = "none"; return; }
+        if (!DME || typeof DME.requestPermission !== "function") { listen(); return; }
+        m.state = "asking";
+        var asks = [DME.requestPermission()];
+        if (DOE && typeof DOE.requestPermission === "function") asks.push(DOE.requestPermission());
+        Promise.all(asks).then(function (r) {
+          if (r.every(function (x) { return x === "granted"; })) listen(); else m.state = "denied";
+          wake();
+        }).catch(function () {
+          // iPhone only asks straight after a tap: ask again on the next one.
+          m.state = "needtap"; m.armed = true;
+          wake();
+        });
+      }
+      document.addEventListener("touchend", function () { if (m.armed) { m.armed = false; ask(); } }, true);
+      document.addEventListener("click", function () { if (m.armed) { m.armed = false; ask(); } }, true);
+      m.start = function () { if (!m.listening && m.state !== "asking") ask(); };
+
+      // ---- voice: speech recognition where the browser has it
+      var R = window.SpeechRecognition || window.webkitSpeechRecognition;
+      var sp = { supported: !!R, listening: false, heard: "", interim: "", error: "" };
+      sp.start = function () {
+        if (!R) { sp.error = "unsupported"; return false; }
+        try {
+          var r = new R();
+          r.lang = navigator.language || "en-US";
+          r.interimResults = true;
+          r.continuous = false;
+          r.maxAlternatives = 1;
+          r.onresult = function (e) {
+            var fin = "", mid = "";
+            for (var i = e.resultIndex; i < e.results.length; i++) {
+              if (e.results[i].isFinal) fin += e.results[i][0].transcript; else mid += e.results[i][0].transcript;
+            }
+            sp.interim = mid;
+            if (fin) sp.heard = fin;
+            wake();
+          };
+          r.onerror = function (e) { sp.error = e.error || "error"; sp.listening = false; wake(); };
+          r.onend = function () {
+            sp.listening = false;
+            // Some phones only give "interim" words: use them.
+            if (!sp.heard && sp.interim) sp.heard = sp.interim;
+            sp.interim = "";
+            wake();
+          };
+          sp.error = ""; sp.heard = ""; sp.interim = "";
+          r.start();
+          sp.listening = true;
+          sp.rec = r;
+          return true;
+        } catch (e) { sp.error = String(e && e.name || e); return false; }
+      };
+      sp.stop = function () { if (sp.rec) try { sp.rec.stop(); } catch (e) {} };
+      sp.take = function () { var t = sp.heard; sp.heard = ""; return t; };
+
+      // ---- sound: play a WAV made by the app
+      var au = { el: null, url: null, error: "" };
+      au.play = function (bytes) {
+        au.stop();
+        au.error = "";
+        au.url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+        au.el = new Audio(au.url);
+        var p = au.el.play();
+        if (p && p.catch) p.catch(function (e) { au.error = String(e && e.name || e); wake(); });
+        au.el.onended = wake;
+        return true;
+      };
+      au.stop = function () {
+        if (au.el) { au.el.pause(); au.el = null; }
+        if (au.url) { URL.revokeObjectURL(au.url); au.url = null; }
+      };
+      au.time = function () { return au.el && !au.el.paused && !au.el.ended ? au.el.currentTime : -1; };
+
+      return { motion: m, speech: sp, audio: au };
+    })();
+  </script>
 </body>
 </html>

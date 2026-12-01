@@ -20,6 +20,7 @@ use crate::platform::{self, PHONE_FILES as IS_WEB, Inbox, Target};
 
 mod fun_ui;
 mod magic_ui;
+mod wild_ui;
 
 const TILE: u32 = 1024;
 
@@ -181,6 +182,16 @@ enum Action {
     Recipe,
     SecretMessage,
     LivingPhoto,
+    // Wild features (see wild_ui.rs)
+    Wild,
+    TiltPaint,
+    ShakeRemix,
+    TalkEdit,
+    PhotoMusic,
+    Glitch,
+    Pop3d,
+    Mosaic,
+    Ghost,
 }
 
 fn adjustment_presets() -> Vec<Adjustment> {
@@ -270,6 +281,15 @@ impl Action {
             Action::Recipe => "📋 Recipe Code…".into(),
             Action::SecretMessage => "🔒 Secret Message…".into(),
             Action::LivingPhoto => "🎞 Living Photo…".into(),
+            Action::Wild => "🤪 Wild Tools".into(),
+            Action::TiltPaint => "🎨 Tilt to Paint (Drips)".into(),
+            Action::ShakeRemix => "🎲 Shake to Remix".into(),
+            Action::TalkEdit => "🗣 Talk to Edit…".into(),
+            Action::PhotoMusic => "🎵 Photo to Music…".into(),
+            Action::Glitch => "👾 Glitch Art".into(),
+            Action::Pop3d => "🕶 3D Pop".into(),
+            Action::Mosaic => "🧩 Photo Mosaic…".into(),
+            Action::Ghost => "👻 Ghost Mode…".into(),
         }
     }
 
@@ -322,6 +342,7 @@ impl Action {
         v.extend(Tool::ALL.into_iter().map(SelectTool));
         v.extend(PhotoApp::fun_menu_items());
         v.extend(PhotoApp::magic_menu_items());
+        v.extend(PhotoApp::wild_menu_items());
         v
     }
 }
@@ -411,6 +432,8 @@ pub struct PhotoApp {
     fun: fun_ui::Fun,
     /// State of the magic features (timeline, time machine, secret messages…).
     magic: magic_ui::Magic,
+    /// State of the wild features (tilt paint, remix, voice, music…).
+    wild: wild_ui::Wild,
 }
 
 impl PhotoApp {
@@ -468,6 +491,7 @@ impl PhotoApp {
             last_title: String::new(),
             fun: fun_ui::Fun::default(),
             magic: magic_ui::Magic::default(),
+            wild: wild_ui::Wild::default(),
         };
         if let Some(p) = open {
             app.open_path(&cc.egui_ctx, p);
@@ -491,6 +515,7 @@ impl PhotoApp {
         self.clone_source = None;
         self.fun_reset();
         self.magic_reset();
+        self.wild_reset();
         let orig = self.doc.composite();
         let tiled = Tiled::new(ctx, "original", orig.width(), orig.height(), &|x, y| over_checker(&orig, x, y));
         self.original = Some((orig, tiled));
@@ -514,6 +539,10 @@ impl PhotoApp {
         let platform::Picked { name, bytes, target } = picked;
         if target == Target::Collage {
             self.receive_collage(ctx, &name, &bytes);
+            return;
+        }
+        if matches!(target, Target::Mosaic | Target::Ghost) {
+            self.receive_wild(ctx, target, &name, &bytes);
             return;
         }
         if target == Target::Reference {
@@ -628,7 +657,7 @@ impl PhotoApp {
     }
 
     fn run(&mut self, ctx: &Context, a: Action) {
-        if self.run_magic(ctx, &a) || self.run_fun(ctx, &a) {
+        if self.run_wild(ctx, &a) || self.run_magic(ctx, &a) || self.run_fun(ctx, &a) {
             return;
         }
         match a {
@@ -943,6 +972,11 @@ impl PhotoApp {
             });
             ui.menu_button("Magic", |ui| {
                 for a in PhotoApp::magic_menu_items() {
+                    item(ui, a, true);
+                }
+            });
+            ui.menu_button("Wild", |ui| {
+                for a in PhotoApp::wild_menu_items() {
                     item(ui, a, true);
                 }
             });
@@ -1293,6 +1327,10 @@ impl PhotoApp {
 
         // Draw the image (and the original for the before/after split).
         let img_rect = egui::Rect::from_min_size(origin, img_size * self.zoom);
+        if self.wild.pop.is_some() {
+            self.pop_canvas(ui, &resp, rect);
+            return;
+        }
         painter.rect_filled(img_rect.expand(1.0), 0.0, Color32::BLACK);
         if let Some(t) = &self.display {
             t.paint(&painter, origin, self.zoom, Color32::WHITE);
@@ -1310,6 +1348,12 @@ impl PhotoApp {
             t.paint(&painter, origin, self.zoom, Color32::WHITE);
         }
 
+        self.wild_overlay(&painter, img_rect);
+        // Tilt-to-paint takes over the pointer.
+        if self.wild.drip.is_some() {
+            self.drip_canvas(ui, &resp, origin);
+            return;
+        }
         // A sticker or text being positioned takes over the pointer.
         if self.fun.placing.is_some() {
             self.placing_canvas(ui, &resp, origin, rect);
@@ -1926,6 +1970,7 @@ impl eframe::App for PhotoApp {
             self.run(&ctx, a);
         }
         self.handle_shortcuts(&ctx);
+        self.wild_update(&ctx);
         self.refresh(&ctx);
 
         let title = format!(
@@ -1973,6 +2018,9 @@ impl eframe::App for PhotoApp {
             if self.magic.panel != magic_ui::Panel::None {
                 egui::Panel::bottom("magic").show(ui, |ui| self.magic_panel(ui));
             }
+            if self.wild.panel != wild_ui::Panel::None {
+                egui::Panel::bottom("wild").show(ui, |ui| self.wild_panel(ui));
+            }
             if self.show_panels {
                 egui::Panel::right("panels").default_size(240.0).show(ui, |ui| self.right_panel(ui));
             }
@@ -1986,6 +2034,9 @@ impl eframe::App for PhotoApp {
             if self.magic.panel != magic_ui::Panel::None {
                 egui::Panel::bottom("magic").show(ui, |ui| self.magic_panel(ui));
             }
+            if self.wild.panel != wild_ui::Panel::None {
+                egui::Panel::bottom("wild").show(ui, |ui| self.wild_panel(ui));
+            }
             egui::Panel::left("tools").resizable(false).default_size(52.0).show(ui, |ui| self.toolbox(ui));
             egui::Panel::right("panels").default_size(260.0).show(ui, |ui| self.right_panel(ui));
         }
@@ -1995,6 +2046,7 @@ impl eframe::App for PhotoApp {
         self.modals(&ctx);
         self.fun_windows(&ctx);
         self.magic_windows(&ctx);
+        self.wild_windows(&ctx);
         self.command_palette(&ctx);
 
         // Upload any pixels changed this frame without waiting for the next input.

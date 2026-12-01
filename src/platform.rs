@@ -16,6 +16,17 @@ pub enum Target {
     Collage,
     /// A photo whose colours to copy (colour match).
     Reference,
+    /// Photos to build a mosaic from (several can be picked).
+    Mosaic,
+    /// The photo to blend in as a ghost.
+    Ghost,
+}
+
+impl Target {
+    /// Can several photos be picked at once?
+    pub fn many(self) -> bool {
+        matches!(self, Target::Collage | Target::Mosaic)
+    }
 }
 
 /// A file the user picked, delivered back to the UI thread.
@@ -52,7 +63,7 @@ pub fn pick_image(inbox: &Inbox, target: Target, ctx: &eframe::egui::Context) {
     let inbox = inbox.clone();
     let ctx = ctx.clone();
     let task = async move {
-        let files = if target == Target::Collage { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
+        let files = if target.many() { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
         for file in files {
             let bytes = file.read().await;
             inbox.push(Picked { name: file.file_name(), bytes, target });
@@ -96,6 +107,7 @@ pub fn mime_for(name: &str) -> &'static str {
         "gif" => "image/gif",
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
+        "wav" => "audio/wav",
         _ => "application/octet-stream",
     }
 }
@@ -149,6 +161,14 @@ static REPAINT: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock
 /// Let platform code wake the UI up.
 pub fn init(ctx: &eframe::egui::Context) {
     let _ = REPAINT.set(ctx.clone());
+    // Web: let the JavaScript helpers wake the app up (a shake, a voice result…).
+    #[cfg(target_arch = "wasm32")]
+    if let Some(rpe) = js::get(&["rpe"]) {
+        let c = ctx.clone();
+        let wake = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || c.request_repaint());
+        let _ = js_sys::Reflect::set(&rpe, &"wake".into(), wake.as_ref());
+        wake.forget();
+    }
 }
 
 /// Name of a file waiting for a second tap to share, if any.
@@ -297,6 +317,195 @@ pub fn share_text(_text: &str) -> bool {
     false
 }
 
+// ---------------------------------------------------------------- sensors, voice, sound
+//
+// The web build talks to small JavaScript helpers in index.html (`window.rpe`).
+// Elsewhere these report "not available" and the app shows on-screen buttons instead.
+
+/// Can the app read the phone's tilt and shakes?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionStatus {
+    /// Not asked yet.
+    Off,
+    /// Waiting for the user to answer the permission question (or for the first reading).
+    Asking,
+    /// The iPhone needs one more tap before it can ask.
+    NeedTap,
+    /// The user said no.
+    Denied,
+    /// This device has no motion sensors (or they're switched off).
+    Unavailable,
+    On,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Motion {
+    pub status: MotionStatus,
+    /// Which way is "down" on the screen, length 0 (lying flat) to 1 (held upright).
+    pub gravity: (f32, f32),
+    /// Counts up by one for every shake.
+    pub shakes: u32,
+}
+
+#[cfg(target_arch = "wasm32")]
+mod js {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    pub fn get(path: &[&str]) -> Option<JsValue> {
+        let mut v: JsValue = web_sys::window()?.into();
+        for p in path {
+            v = js_sys::Reflect::get(&v, &(*p).into()).ok()?;
+            if v.is_undefined() || v.is_null() {
+                return None;
+            }
+        }
+        Some(v)
+    }
+
+    pub fn call(path: &[&str], args: &[JsValue]) -> Option<JsValue> {
+        let (name, obj) = path.split_last()?;
+        let this = get(obj)?;
+        let f = js_sys::Reflect::get(&this, &(*name).into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
+        let arr = js_sys::Array::new();
+        for a in args {
+            arr.push(a);
+        }
+        f.apply(&this, &arr).ok()
+    }
+
+    pub fn num(path: &[&str]) -> f64 {
+        get(path).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    }
+
+    pub fn text(path: &[&str]) -> String {
+        get(path).and_then(|v| v.as_string()).unwrap_or_default()
+    }
+}
+
+/// A different number every time (for "surprise me" features).
+pub fn random_seed() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    return (js_sys::Math::random() * u32::MAX as f64) as u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() ^ d.as_secs() as u32).unwrap_or(1)
+}
+
+/// Start listening to tilt and shakes (on iPhone this asks permission; call it from a tap).
+pub fn motion_start() {
+    #[cfg(target_arch = "wasm32")]
+    js::call(&["rpe", "motion", "start"], &[]);
+}
+
+pub fn motion() -> Motion {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let status = match js::text(&["rpe", "motion", "state"]).as_str() {
+            "on" => MotionStatus::On,
+            "asking" | "waiting" => MotionStatus::Asking,
+            "needtap" => MotionStatus::NeedTap,
+            "denied" => MotionStatus::Denied,
+            "none" => MotionStatus::Unavailable,
+            _ => MotionStatus::Off,
+        };
+        let gravity = (js::num(&["rpe", "motion", "gx"]) as f32, js::num(&["rpe", "motion", "gy"]) as f32);
+        Motion { status, gravity, shakes: js::num(&["rpe", "motion", "shakes"]) as u32 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    Motion { status: MotionStatus::Unavailable, gravity: (0.0, 1.0), shakes: 0 }
+}
+
+/// Does this browser have speech recognition at all?
+pub fn speech_supported() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return js::get(&["rpe", "speech", "supported"]).and_then(|v| v.as_bool()).unwrap_or(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+/// Start listening for a spoken command (call it from a tap). False if it couldn't start.
+pub fn speech_start() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return js::call(&["rpe", "speech", "start"], &[]).and_then(|v| v.as_bool()).unwrap_or(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+pub fn speech_stop() {
+    #[cfg(target_arch = "wasm32")]
+    js::call(&["rpe", "speech", "stop"], &[]);
+}
+
+/// What the speech recogniser is up to.
+#[derive(Default, Debug)]
+pub struct Speech {
+    pub listening: bool,
+    /// Words heard so far (not final yet).
+    pub partial: String,
+    /// A finished sentence, if one arrived since the last call.
+    pub heard: Option<String>,
+    /// Why listening stopped, if it went wrong (e.g. "not-allowed").
+    pub error: Option<String>,
+}
+
+pub fn speech_poll() -> Speech {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let heard = js::call(&["rpe", "speech", "take"], &[]).and_then(|v| v.as_string()).filter(|t| !t.trim().is_empty());
+        let error = Some(js::text(&["rpe", "speech", "error"])).filter(|e| !e.is_empty());
+        if error.is_some() {
+            if let Some(sp) = js::get(&["rpe", "speech"]) {
+                let _ = js_sys::Reflect::set(&sp, &"error".into(), &"".into());
+            }
+        }
+        Speech {
+            listening: js::get(&["rpe", "speech", "listening"]).and_then(|v| v.as_bool()).unwrap_or(false),
+            partial: js::text(&["rpe", "speech", "interim"]),
+            heard,
+            error,
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    Speech::default()
+}
+
+/// Can this build play sound itself? (Elsewhere the tune is saved as a file instead.)
+pub const CAN_PLAY_SOUND: bool = IS_WEB;
+
+/// Play a WAV file (call it from a tap, or iPhone may refuse).
+pub fn sound_play(wav: &[u8]) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return js::call(&["rpe", "audio", "play"], &[js_sys::Uint8Array::from(wav).into()]).is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = wav;
+        false
+    }
+}
+
+pub fn sound_stop() {
+    #[cfg(target_arch = "wasm32")]
+    js::call(&["rpe", "audio", "stop"], &[]);
+}
+
+/// Seconds into the sound that's playing, or None when nothing is playing.
+pub fn sound_time() -> Option<f32> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let t = js::call(&["rpe", "audio", "time"], &[]).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        return (t >= 0.0).then_some(t as f32);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
+/// Why sound didn't start, if it failed.
+pub fn sound_error() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return Some(js::text(&["rpe", "audio", "error"])).filter(|e| !e.is_empty());
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
 // ---------------------------------------------------------------- iPhone app
 //
 // The native iPhone app is a thin Objective-C shell (ios/Shell/main.m) that starts
@@ -318,7 +527,11 @@ mod ios {
 
     pub fn pick_image(inbox: &Inbox, target: Target, ctx: &eframe::egui::Context) {
         *PENDING.lock().unwrap() = Some((inbox.clone(), ctx.clone(), target));
-        unsafe { ios_pick_images(if target == Target::Collage { 9 } else { 1 }) };
+        unsafe { ios_pick_images(match target {
+            Target::Collage => 9,
+            Target::Mosaic => 60,
+            _ => 1,
+        }) };
     }
 
     pub fn take_photo(inbox: &Inbox, ctx: &eframe::egui::Context) {

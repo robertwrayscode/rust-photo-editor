@@ -74,6 +74,21 @@ cargo run --release -- photo.jpg # open a photo straight away
 - **Secret message**: hide text (optionally with a password) inside a photo's pixels; it survives PNG files and is read back in this app.
 - **Living photo**: make clouds drift, water ripple, a waterfall pour or steam rise, and save it as a looping animated GIF.
 
+### 🤪 Wild tools (tap 🤪 Wild on a phone, or the Wild menu on desktop)
+
+- **Tilt to paint**: paint with your finger, then tilt the phone and the wet paint drips and runs downhill. Rainbow paint and 💥 Splash included.
+- **Shake to remix**: shake the phone (or tap 🎲 Remix) for a random wild style with a silly name. Each shake swaps it for a new one.
+- **Talk to edit**: say (or type) things like "make it moodier", "add sunset colors" or "brighter and a bit warmer".
+- **Photo to music**: turns the photo's colours into a short tune, with a playhead sweeping across the photo; save it as a WAV.
+- **Glitch art**: torn rows, split colours, corrupted blocks and pixel sorting, with a Chaos slider.
+- **3D pop**: the subject is cut out and floats in front of the background; tilt the phone (or drag) to look around it. Save a wobbling GIF.
+- **Photo mosaic**: rebuilds the photo from dozens of your other photos (or coloured copies of itself).
+- **Ghost mode**: blends a person from another photo in as a pale, glowing ghost on its own layer.
+
+On iPhone, tilt and shake need permission: the first time, iOS asks to use "Motion & Orientation". Voice uses the browser's speech
+recognition where it's available; otherwise use the 🎤 on the keyboard to dictate into the box. In the native iPhone app and on
+desktop, tilt/shake/voice fall back to on-screen buttons and typing, and songs are saved as files rather than played.
+
 See [ROADMAP.md](ROADMAP.md) for what's next.
 
 ## Keyboard shortcuts
@@ -111,8 +126,10 @@ See [ROADMAP.md](ROADMAP.md) for what's next.
 | `src/app/fun_ui.rs` | The phone-friendly fun features' buttons, trays and dialogs |
 | `src/magic.rs` | Time machine, colour match, smart crop, recipe codes, secret messages, living photos (pure image code, tested) |
 | `src/app/magic_ui.rs` | The ✨ Magic bar, edit timeline and the magic features' windows |
+| `src/wild.rs` | Glitch, remix styles, voice commands, photo-to-music, mosaic, ghost, 3D pop layers, paint drips (pure code, tested) |
+| `src/app/wild_ui.rs` | The 🤪 Wild bar, tilt-paint and 3D pop canvas modes and the wild features' windows |
 
-| `src/platform.rs` | Desktop vs. web differences (file picker, Share sheet / download) |
+| `src/platform.rs` | Desktop vs. web differences (file picker, Share sheet / download, motion sensors, speech, sound) |
 | `index.html`, `web/` | Web page, Home Screen icons and app manifest for the browser build |
 
 Web build: `rustup target add wasm32-unknown-unknown`, `cargo install trunk`, then `trunk serve` and open http://127.0.0.1:8080.

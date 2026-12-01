@@ -261,6 +261,9 @@ impl PhotoApp {
                 if self.magic_button(ui) {
                     run = Some(Action::Magic);
                 }
+                if self.wild_button(ui) {
+                    run = Some(Action::Wild);
+                }
                 if ui.selectable_label(self.fun.tray == Tray::Looks, "🎨 Filters").clicked() {
                     run = Some(Action::Looks);
                 }
