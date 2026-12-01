@@ -10,7 +10,10 @@
   <!-- Opens full screen, like an app, when added to the iPhone Home Screen -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <!-- "black", not "black-translucent": with a see-through status bar, iOS Home Screen apps
+       get a page that is too short by the status bar's height and can't draw at the bottom
+       of the screen. With "black" the page starts below the status bar and fits exactly. -->
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Photo Editor">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="icon" type="image/png" href="favicon.png">
@@ -33,13 +36,11 @@
       -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
       overscroll-behavior: none; touch-action: none;
     }
-    /* Fill the whole screen, and keep the app clear of the notch and home bar.
-       iPhone home-screen apps report the wrong height for 100% / 100vh when the
-       status bar is see-through, which left a blank strip at the bottom, so the
-       real height is measured by the script below and stored in --app-h. */
+    /* Fill the visible page, and keep the app clear of the notch and home bar.
+       --app-h is the measured page height (see the script below); 100vh can be wrong on iPhone. */
     #wrap {
       position: fixed; left: 0; top: 0; width: 100%;
-      height: 100vh; height: 100dvh; height: var(--app-h, 100dvh);
+      height: 100%; height: var(--app-h, 100%);
       box-sizing: border-box;
       padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     }
@@ -82,18 +83,12 @@
     <button type="button" aria-label="Close tip" onclick="this.parentNode.style.display='none'">✕</button>
   </div>
   <script>
-    // Measure the real screen height (see #wrap above).
+    // Measure the page height the browser really gives us (see #wrap above).
     (function () {
       var standalone = window.navigator.standalone === true ||
         (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
       function fit() {
         var h = window.innerHeight;
-        if (standalone && window.screen) {
-          // A home-screen app owns the whole screen. screen.* doesn't rotate on iPhone.
-          var portrait = window.innerHeight >= window.innerWidth;
-          var big = Math.max(screen.width, screen.height), small = Math.min(screen.width, screen.height);
-          h = Math.max(h, portrait ? big : small);
-        }
         document.documentElement.style.setProperty("--app-h", h + "px");
       }
       fit();
