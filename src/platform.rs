@@ -53,6 +53,14 @@ impl Inbox {
 
 pub const IS_WEB: bool = cfg!(target_arch = "wasm32");
 pub const IS_IOS: bool = cfg!(target_os = "ios");
+
+/// A phone or tablet (touch screen), where saving should go to Photos / the Share sheet.
+pub fn is_touch() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window().map(|w| w.navigator().max_touch_points() > 0).unwrap_or(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    IS_IOS
+}
 /// Web and iPhone: open via a photo picker, save via the Share sheet, keep memory use modest.
 pub const PHONE_FILES: bool = IS_WEB || IS_IOS;
 
