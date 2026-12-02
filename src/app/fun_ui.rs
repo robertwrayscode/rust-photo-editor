@@ -192,6 +192,9 @@ impl PhotoApp {
             Action::Share => {
                 if platform::PHONE_FILES {
                     self.deliver("jpg");
+                    if platform::is_touch() && !self.status.starts_with("Save failed") {
+                        self.status = "📤 Tap “Save Image” to put it in Photos, or pick an app to share it.".into();
+                    }
                 } else {
                     self.modal = Some(super::Modal::Export);
                 }
@@ -820,10 +823,10 @@ impl PhotoApp {
         self.collage_window(ctx);
         if let Some(name) = platform::share_waiting() {
             let mut open = true;
-            window(ctx, "📤 Ready to share", &mut open, false).show(ctx, |ui| {
-                ui.label(format!("{name} is ready."));
+            window(ctx, "📤 Ready to save", &mut open, false).show(ctx, |ui| {
+                ui.label(format!("{name} is ready. Tap below, then “Save Image” to put it in Photos, or pick an app to share it."));
                 ui.horizontal(|ui| {
-                    if ui.button(egui::RichText::new("📤 Share").size(18.0)).clicked() {
+                    if ui.button(egui::RichText::new("💾 Save / Share").size(18.0)).clicked() {
                         platform::share_again();
                     }
                     if ui.button("Cancel").clicked() {

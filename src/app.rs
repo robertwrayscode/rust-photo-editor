@@ -672,6 +672,11 @@ impl PhotoApp {
             Action::New => self.modal = Some(Modal::New { w: self.doc.width, h: self.doc.height, transparent: false }),
             Action::Open if IS_WEB => platform::pick_image(&self.inbox, Target::Open, ctx),
             Action::OpenAsLayer if IS_WEB => platform::pick_image(&self.inbox, Target::Layer, ctx),
+            // On a phone, saving means the picture: the Share sheet offers "Save Image" (Photos)
+            // and every app to share it with. File ▸ Export still makes a project or other format.
+            Action::Save | Action::SaveAs if (IS_WEB || platform::IS_IOS) && platform::is_touch() => {
+                self.run_fun(ctx, &Action::Share);
+            }
             Action::Save | Action::SaveAs if IS_WEB => self.deliver("rpe"),
             Action::Export if IS_WEB => self.modal = Some(Modal::Export),
             Action::Quit if IS_WEB => {}
@@ -1049,7 +1054,7 @@ impl PhotoApp {
                 if ui.button("📂 Open").clicked() {
                     run = Some(Action::Open);
                 }
-                if ui.button("📤 Share").clicked() {
+                if ui.button("💾 Save / Share").on_hover_text("Save to Photos, or send it to an app").clicked() {
                     run = Some(Action::Share);
                 }
                 if ui.add_enabled(can_undo, egui::Button::new("⟲ Undo")).clicked() {
@@ -1057,9 +1062,6 @@ impl PhotoApp {
                 }
                 if ui.add_enabled(can_redo, egui::Button::new("⟳ Redo")).clicked() {
                     run = Some(Action::Redo);
-                }
-                if ui.button("💾 Save as…").clicked() {
-                    run = Some(Action::Export);
                 }
                 if ui.button("✨ Enhance").clicked() {
                     run = Some(Action::AutoEnhance);

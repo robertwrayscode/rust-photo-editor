@@ -18,7 +18,7 @@ Open **https://robertwrayscode.github.io/rust-photo-editor/** in Safari, tap the
 - Tap **📂 Open** to pick a photo from your library, or **📷 Camera** to take one and edit it straight away.
 - One finger paints or uses the current tool; **pinch** to zoom and **drag with two fingers** to move around.
 - **Tap with two fingers to undo**, three fingers to redo.
-- **📤 Share** sends the photo straight to the Share sheet: Messages, Instagram, or **Save Image** for Photos.
+- **💾 Save / Share** (and File ▸ Save) sends the photo straight to the Share sheet: **Save Image** puts it in Photos, or pick Messages, Instagram and so on. File ▸ Export still saves other formats or a project file.
 - **🎨 Filters**: a strip of one-tap looks (Vivid, Vintage, Cinematic, Noir…). Tap another to swap; a slider sets the strength.
 - **😀 Stickers** and **🔤 Text**: drag into place, pinch to resize, twist to rotate, then tap ✔ Done.
 - **✍ Draw**: doodle with your finger on its own layer, with quick colour dots.
