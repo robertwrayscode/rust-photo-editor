@@ -435,6 +435,38 @@ pub fn speech_stop() {
     js::call(&["rpe", "speech", "stop"], &[]);
 }
 
+/// Tell the page where the 🎤 button is (in egui points, `None` when it isn't shown),
+/// so a tap on it can start listening straight away: iPhones only allow the
+/// microphone inside the tap itself.
+pub fn speech_button(rect: Option<(f32, f32, f32, f32)>, pixels_per_point: f32) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let dpr = web_sys::window().map(|w| w.device_pixel_ratio()).unwrap_or(1.0) as f32;
+        let k = pixels_per_point / dpr.max(0.1);
+        let (x, y, w, h) = rect.map(|(x, y, w, h)| (x * k, y * k, w * k, h * k)).unwrap_or_default();
+        js::call(&["rpe", "speech", "setButton"], &[x.into(), y.into(), w.into(), h.into()]);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (rect, pixels_per_point);
+}
+
+/// Does the page start and stop listening itself when the 🎤 button is tapped?
+/// (The app must not do it as well, or the second call undoes the first.)
+pub fn speech_tap_handled() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return js::get(&["rpe", "speech", "setButton"]).is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+/// Is the speech recogniser listening right now?
+pub fn speech_poll_listening() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return js::get(&["rpe", "speech", "listening"]).and_then(|v| v.as_bool()).unwrap_or(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
 /// What the speech recogniser is up to.
 #[derive(Default, Debug)]
 pub struct Speech {

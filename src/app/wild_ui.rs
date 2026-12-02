@@ -244,10 +244,9 @@ impl PhotoApp {
             }
             Action::TalkEdit => {
                 self.wild.panel = Panel::None;
-                self.wild.voice = Some(VoiceDialog { text: String::new(), heard: Vec::new(), note: String::new() });
-                if platform::speech_supported() {
-                    self.listen();
-                }
+                // Listening starts from the 🎤 tap itself: iPhones won't allow it otherwise.
+                let note = if platform::speech_supported() { "Tap 🎤 Speak, then say what you want." } else { "" };
+                self.wild.voice = Some(VoiceDialog { text: String::new(), heard: Vec::new(), note: note.into() });
             }
             Action::PhotoMusic => {
                 self.wild.panel = Panel::None;
@@ -355,7 +354,7 @@ impl PhotoApp {
                 }
                 if let Some(e) = s.error {
                     v.note = match e.as_str() {
-                        "no-speech" => "I didn't hear anything. Tap 🎤 and try again.".into(),
+                        "no-speech" | "timeout" => "I didn't catch that. Tap 🎤 and try again, or tap the box and use the 🎤 on your keyboard.".into(),
                         "aborted" => String::new(),
                         "not-allowed" | "service-not-allowed" => {
                             "Voice isn't allowed here. Tap the box below and use the 🎤 on your keyboard instead.".into()
@@ -1044,7 +1043,16 @@ impl PhotoApp {
         self.ghost_window(ctx);
     }
 
+    /// The 🎤 button was pressed. On the web the page starts (or stops) listening
+    /// itself, inside the tap; elsewhere do it here.
     fn listen(&mut self) {
+        if platform::speech_tap_handled() {
+            return;
+        }
+        if platform::speech_poll_listening() {
+            platform::speech_stop();
+            return;
+        }
         let ok = platform::speech_start();
         if let Some(v) = &mut self.wild.voice {
             v.note = if ok { "Listening… say what you want.".into() } else { "Voice isn't available here. Type instead, or use the 🎤 on your keyboard.".into() };
@@ -1097,10 +1105,16 @@ impl PhotoApp {
         let mut open = true;
         let (mut go, mut mic) = (None, false);
         let supported = platform::speech_supported();
+        let listening = supported && platform::speech_poll_listening();
+        let mut mic_rect = None;
         window(ctx, "🗣 Talk to edit", &mut open, true).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if supported && ui.button(egui::RichText::new("🎤 Speak").size(18.0)).clicked() {
-                    mic = true;
+                if supported {
+                    let r = ui.button(egui::RichText::new(if listening { "⏹ Stop" } else { "🎤 Speak" }).size(18.0));
+                    mic_rect = Some((r.rect.left(), r.rect.top(), r.rect.width(), r.rect.height()));
+                    if r.clicked() {
+                        mic = true;
+                    }
                 }
                 let r = ui.add(egui::TextEdit::singleline(&mut v.text).hint_text("…or type: make it moodier").desired_width(ui.available_width() - 50.0));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !v.text.trim().is_empty() {
@@ -1128,6 +1142,7 @@ impl PhotoApp {
                 ui.label(egui::RichText::new("Tip: tap the box, then the 🎤 on your keyboard to talk.").weak().small());
             }
         });
+        platform::speech_button(if open { mic_rect } else { None }, ctx.pixels_per_point());
         if mic {
             self.listen();
         }
