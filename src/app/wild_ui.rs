@@ -20,6 +20,10 @@ pub(super) enum Panel {
     None,
     Menu,
     Glitch,
+    Renner,
+    Terrell,
+    Wray,
+    Hollis,
     Remix,
     Drip,
     Pop,
@@ -89,6 +93,18 @@ pub(super) struct Wild {
     glitch_seed: u32,
     /// Undo depth right after the last glitch / remix (so the next one swaps it).
     glitch_applied: Option<usize>,
+    renner: wild::PlankStyle,
+    renner_seed: u32,
+    renner_applied: Option<usize>,
+    terrell: wild::TerrellStyle,
+    terrell_seed: u32,
+    terrell_applied: Option<usize>,
+    wray: wild::WrayStyle,
+    wray_seed: u32,
+    wray_applied: Option<usize>,
+    hollis: wild::HollisStyle,
+    hollis_seed: u32,
+    hollis_applied: Option<usize>,
     remix_seed: u32,
     remix_applied: Option<(String, usize)>,
     /// Shakes remix the photo once "Shake to remix" has been switched on.
@@ -110,6 +126,18 @@ impl Default for Wild {
             glitch_amount: 0.5,
             glitch_seed: 1,
             glitch_applied: None,
+            renner: wild::PlankStyle::default(),
+            renner_seed: 1,
+            renner_applied: None,
+            terrell: wild::TerrellStyle::default(),
+            terrell_seed: 1,
+            terrell_applied: None,
+            wray: wild::WrayStyle::default(),
+            wray_seed: 1,
+            wray_applied: None,
+            hollis: wild::HollisStyle::default(),
+            hollis_seed: 1,
+            hollis_applied: None,
             remix_seed: 1,
             remix_applied: None,
             shake_on: false,
@@ -142,6 +170,10 @@ impl PhotoApp {
             Action::Pop3d,
             Action::Mosaic,
             Action::Ghost,
+            Action::Hollis,
+            Action::Planks,
+            Action::Terrell,
+            Action::Wray,
         ]
     }
 
@@ -202,7 +234,7 @@ impl PhotoApp {
                     travelled: 0.0,
                     seed: 1,
                 });
-                self.status = "Paint with your finger, then tilt your phone: the wet paint runs downhill!".into();
+                self.status = "Ebsen effect: paint with your finger, then tilt your phone and the wet paint runs downhill!".into();
             }
             Action::Pop3d => {
                 self.cancel_dialog();
@@ -233,6 +265,34 @@ impl PhotoApp {
                 self.wild.mosaic = Some(MosaicDialog { tiles: Vec::new(), own: false, across: 40, tint: 0.5, preview: None, shown: None });
                 platform::pick_image(&self.inbox, Target::Mosaic, ctx);
                 self.status = "Pick lots of photos (20 or more looks best). They become the tiles.".into();
+            }
+            Action::Hollis => {
+                self.wild.panel = Panel::Hollis;
+                self.wild.hollis_seed = platform::random_seed();
+                self.wild.hollis_applied = None;
+                self.apply_hollis();
+                self.status = "🟣 Hollis effect! Pick a layout, or 🎲 for a new design. 🟣 Hollis Dot adds a random paint spot.".into();
+            }
+            Action::Terrell => {
+                self.wild.panel = Panel::Terrell;
+                self.wild.terrell_seed = platform::random_seed();
+                self.wild.terrell_applied = None;
+                self.apply_terrell();
+                self.status = "🖌 Terrell effect! Try the sliders, or 🎲 to paint it again differently.".into();
+            }
+            Action::Wray => {
+                self.wild.panel = Panel::Wray;
+                self.wild.wray_seed = platform::random_seed();
+                self.wild.wray_applied = None;
+                self.apply_wray();
+                self.status = "🌀 Wray effect! Try the sliders, or 🎲 to paint it again differently.".into();
+            }
+            Action::Planks => {
+                self.wild.panel = Panel::Renner;
+                self.wild.renner_seed = platform::random_seed();
+                self.wild.renner_applied = None;
+                self.apply_renner();
+                self.status = "🪵 Renner effect! Pick which way the boards go and how thick they are.".into();
             }
             Action::Ghost => {
                 self.cancel_dialog();
@@ -333,8 +393,12 @@ impl PhotoApp {
             ui.strong(match self.wild.panel {
                 Panel::Menu => "🤪 Wild",
                 Panel::Glitch => "👾 Glitch art",
+                Panel::Renner => "🪵 Renner effect",
+                Panel::Terrell => "🖌 Terrell effect",
+                Panel::Wray => "🌀 Wray effect",
+                Panel::Hollis => "🟣 Hollis effect",
                 Panel::Remix => "🎲 Shake to remix",
-                Panel::Drip => "🎨 Tilt to paint",
+                Panel::Drip => "🎨 Ebsen effect",
                 Panel::Pop => "🕶 3D pop",
                 Panel::None => "",
             });
@@ -357,6 +421,10 @@ impl PhotoApp {
                 });
             }
             Panel::Glitch => self.glitch_ui(ui),
+            Panel::Renner => self.renner_ui(ui),
+            Panel::Terrell => self.terrell_ui(ui),
+            Panel::Wray => self.wray_ui(ui),
+            Panel::Hollis => self.hollis_ui(ui),
             Panel::Remix => self.remix_ui(ui),
             Panel::Drip => self.drip_ui(ui),
             Panel::Pop => self.pop_ui(ui),
@@ -400,6 +468,221 @@ impl PhotoApp {
         ui.label(egui::RichText::new("Every tap scrambles it differently. Undo brings the clean photo back.").weak());
         if again {
             self.apply_glitch();
+        }
+    }
+
+    // ------------------------------------------------------------ Renner effect (planks)
+
+    fn apply_renner(&mut self) {
+        self.cancel_dialog();
+        if self.last_is(self.wild.renner_applied, "Renner") {
+            self.history.discard_last(&mut self.doc);
+        }
+        let (seed, style) = (self.wild.renner_seed, self.wild.renner);
+        self.edit("Renner effect", |d| d.apply_to_active(|img| wild::planks(img, seed, style)));
+        self.wild.renner_applied = Some(self.history.past.len());
+    }
+
+    fn renner_ui(&mut self, ui: &mut egui::Ui) {
+        let mut again = false;
+        let mut keep = false;
+        let style = &mut self.wild.renner;
+        egui::ScrollArea::horizontal().id_salt("renner_dirs").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for d in wild::BoardDir::ALL {
+                    if ui.selectable_label(style.dir == d, d.name()).clicked() && style.dir != d {
+                        style.dir = d;
+                        again = true;
+                    }
+                }
+            });
+        });
+        let mut slider = |r: egui::Response| {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                again = true;
+            }
+        };
+        let width = ((ui.available_width() - 160.0) / 2.0).clamp(60.0, 160.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.thickness, 0.0..=1.0).show_value(false).text("Thick")));
+            slider(ui.add(egui::Slider::new(&mut style.age, 0.0..=1.0).show_value(false).text("Old")));
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.count, 1..=8).text("Boards")));
+        });
+        ui.horizontal(|ui| {
+            if ui.button(egui::RichText::new("🎲 New boards").size(16.0)).on_hover_text("Same settings, new colours and places").clicked() {
+                self.wild.renner_seed = platform::random_seed();
+                again = true;
+            }
+            if ui.button("✔ Keep").on_hover_text("Keep these and nail more on top").clicked() {
+                keep = true;
+            }
+        });
+        if keep {
+            self.wild.renner_applied = None;
+            self.wild.renner_seed = platform::random_seed();
+            self.status = "Kept! Tap 🎲 New boards to nail more on top.".into();
+        }
+        if again {
+            self.apply_renner();
+        }
+    }
+
+    // ------------------------------------------------------------ Hollis effect (geometric painting)
+
+    fn apply_hollis(&mut self) {
+        self.cancel_dialog();
+        if self.last_is(self.wild.hollis_applied, "Hollis effect") {
+            self.history.discard_last(&mut self.doc);
+        }
+        let (seed, style) = (self.wild.hollis_seed, self.wild.hollis);
+        self.edit("Hollis effect", |d| d.apply_to_active(|img| wild::hollis(img, seed, style)));
+        self.wild.hollis_applied = Some(self.history.past.len());
+    }
+
+    fn hollis_ui(&mut self, ui: &mut egui::Ui) {
+        let mut again = false;
+        let mut splat = false;
+        let style = &mut self.wild.hollis;
+        egui::ScrollArea::horizontal().id_salt("hollis_layouts").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for l in wild::HollisLayout::ALL {
+                    if ui.selectable_label(style.layout == l, l.name()).clicked() && style.layout != l {
+                        style.layout = l;
+                        again = true;
+                    }
+                }
+                if ui.selectable_label(style.painting_colors, "🎨 Bold").on_hover_text("Bold painting colours").clicked() {
+                    style.painting_colors = !style.painting_colors;
+                    again = true;
+                }
+            });
+        });
+        let mut slider = |r: egui::Response| {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                again = true;
+            }
+        };
+        let width = ((ui.available_width() - 160.0) / 2.0).clamp(60.0, 160.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.photo, 0.0..=1.0).show_value(false).text("Photo")));
+            slider(ui.add(egui::Slider::new(&mut style.wear, 0.0..=1.0).show_value(false).text("Worn")));
+        });
+        ui.horizontal(|ui| {
+            if ui.button(egui::RichText::new("🎲 New design").size(16.0)).clicked() {
+                self.wild.hollis_seed = platform::random_seed();
+                again = true;
+            }
+            if ui.button(egui::RichText::new("🟣 Hollis Dot").size(16.0)).on_hover_text("Throw a random spot of paint on it").clicked() {
+                splat = true;
+            }
+        });
+        if again {
+            self.apply_hollis();
+        }
+        if splat {
+            self.cancel_dialog();
+            let seed = platform::random_seed();
+            self.edit("Hollis Dot", |d| d.apply_to_active(|img| wild::hollis_spot(img, seed)));
+            self.status = "🟣 Hollis Dot! Tap again for another, or Undo to remove it.".into();
+        }
+    }
+
+    // ------------------------------------------------------------ Terrell effect (loose painting)
+
+    fn apply_terrell(&mut self) {
+        self.cancel_dialog();
+        if self.last_is(self.wild.terrell_applied, "Terrell") {
+            self.history.discard_last(&mut self.doc);
+        }
+        let (seed, style) = (self.wild.terrell_seed, self.wild.terrell);
+        self.edit("Terrell effect", |d| d.apply_to_active(|img| wild::terrell(img, seed, style)));
+        self.wild.terrell_applied = Some(self.history.past.len());
+    }
+
+    fn terrell_ui(&mut self, ui: &mut egui::Ui) {
+        let mut again = false;
+        let style = &mut self.wild.terrell;
+        let mut slider = |r: egui::Response| {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                again = true;
+            }
+        };
+        let width = ((ui.available_width() - 160.0) / 2.0).clamp(60.0, 160.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.wild, 0.0..=1.0).show_value(false).text("Wild")));
+            slider(ui.add(egui::Slider::new(&mut style.ink, 0.0..=1.0).show_value(false).text("Ink")));
+        });
+        ui.horizontal(|ui| {
+            if ui.selectable_label(style.painting_colors, "🎨 Painting colours").clicked() && !style.painting_colors {
+                style.painting_colors = true;
+                again = true;
+            }
+            if ui.selectable_label(!style.painting_colors, "📷 Photo colours").clicked() && style.painting_colors {
+                style.painting_colors = false;
+                again = true;
+            }
+        });
+        if ui.button(egui::RichText::new("🎲 Paint it again").size(16.0)).clicked() {
+            self.wild.terrell_seed = platform::random_seed();
+            again = true;
+        }
+        if again {
+            self.apply_terrell();
+        }
+    }
+
+    // ------------------------------------------------------------ Wray effect (thick knife painting)
+
+    fn apply_wray(&mut self) {
+        self.cancel_dialog();
+        if self.last_is(self.wild.wray_applied, "Wray") {
+            self.history.discard_last(&mut self.doc);
+        }
+        let (seed, style) = (self.wild.wray_seed, self.wild.wray);
+        self.edit("Wray effect", |d| d.apply_to_active(|img| wild::wray(img, seed, style)));
+        self.wild.wray_applied = Some(self.history.past.len());
+    }
+
+    fn wray_ui(&mut self, ui: &mut egui::Ui) {
+        let mut again = false;
+        let style = &mut self.wild.wray;
+        let mut slider = |r: egui::Response| {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                again = true;
+            }
+        };
+        let width = ((ui.available_width() - 160.0) / 2.0).clamp(60.0, 160.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.wild, 0.0..=1.0).show_value(false).text("Wild")));
+            slider(ui.add(egui::Slider::new(&mut style.lines, 0.0..=1.0).show_value(false).text("Lines")));
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = width;
+            slider(ui.add(egui::Slider::new(&mut style.dabs, 0.0..=1.0).show_value(false).text("Dabs")));
+        });
+        ui.horizontal(|ui| {
+            if ui.selectable_label(style.painting_colors, "🎨 Painting colours").clicked() && !style.painting_colors {
+                style.painting_colors = true;
+                again = true;
+            }
+            if ui.selectable_label(!style.painting_colors, "📷 Photo colours").clicked() && style.painting_colors {
+                style.painting_colors = false;
+                again = true;
+            }
+        });
+        if ui.button(egui::RichText::new("🎲 Paint it again").size(16.0)).clicked() {
+            self.wild.wray_seed = platform::random_seed();
+            again = true;
+        }
+        if again {
+            self.apply_wray();
         }
     }
 
@@ -453,7 +736,7 @@ impl PhotoApp {
     fn drip_ui(&mut self, ui: &mut egui::Ui) {
         let status = platform::motion().status;
         let Some(d) = &mut self.wild.drip else {
-            ui.label("Tap 🎨 Tilt paint in the Wild menu to start.");
+            ui.label("Tap 🎨 Ebsen effect in the Wild menu to start.");
             return;
         };
         let mut splash = false;
@@ -1096,7 +1379,11 @@ impl PhotoApp {
 /// Button text for the wild menu on phones.
 fn short_label(a: &Action) -> &'static str {
     match a {
-        Action::TiltPaint => "🎨 Tilt paint",
+        Action::TiltPaint => "🎨 Ebsen effect",
+        Action::Hollis => "🟣 Hollis effect",
+        Action::Planks => "🪵 Renner effect",
+        Action::Terrell => "🖌 Terrell effect",
+        Action::Wray => "🌀 Wray effect",
         Action::ShakeRemix => "🎲 Shake remix",
         Action::TalkEdit => "🗣 Talk to edit",
         Action::PhotoMusic => "🎵 Photo music",

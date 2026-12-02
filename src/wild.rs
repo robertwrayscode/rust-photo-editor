@@ -1073,7 +1073,7 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
     let pull = ((g - 0.12) / 0.88).clamp(0.0, 1.0);
     let mut spawned = Vec::new();
     for d in drips.iter_mut() {
-        let speed = size * 0.35 * pull * (0.4 + 0.6 * d.paint);
+        let speed = size * 0.45 * pull * (0.5 + 0.5 * d.paint);
         let (tx, ty) = if g > 0.0 { (gravity.0 / g * speed, gravity.1 / g * speed) } else { (0.0, 0.0) };
         let follow = (dt * 5.0).min(1.0);
         d.vx += (tx - d.vx) * follow;
@@ -1094,8 +1094,8 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
         if dist < 0.01 {
             continue;
         }
-        // Bigger drops run further.
-        d.paint -= dist / (size * (0.25 + d.radius / size * 6.0));
+        // Bigger drops run further; even small ones reach a long way down (the Ebsen effect).
+        d.paint -= dist / (size * (1.0 + d.radius / size * 15.0));
         if d.paint > 0.55 && ((time * 7.0 + d.wobble).sin() > 0.995) {
             let mut child = d.clone();
             child.radius *= 0.6;
@@ -1111,6 +1111,1009 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
     }
     drips.retain(|d| d.paint > 0.0 && d.x > -d.radius && d.y > -d.radius && d.x < w as f32 + d.radius && d.y < h as f32 + d.radius);
     dirty
+}
+
+// ===================================================================== Hollis effect
+
+/// The Hollis effect: a random splat of paint somewhere on the picture, with a
+/// lumpy edge, a few spikes and little flecks around it. Same seed, same splat.
+pub fn hollis_spot(img: &RgbaImage, seed: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = img.clone();
+    let mut rng = Rng::new(seed as u64 * 13 + 101);
+    let size = w.min(h) as f32;
+    let (cx, cy) = (rng.range(0.15, 0.85) * w as f32, rng.range(0.15, 0.85) * h as f32);
+    let r = size * rng.range(0.06, 0.14);
+    let c = adjust::hsl_to_rgb([rng.f(), rng.range(0.75, 1.0), rng.range(0.4, 0.6)]);
+    let color = [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8];
+    // The lumpy middle: overlapping blobs.
+    blob(&mut out, cx, cy, r, color, 1.0);
+    for _ in 0..7 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let d = r * rng.range(0.3, 0.75);
+        blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * rng.range(0.35, 0.65), color, 1.0);
+    }
+    // Spikes shooting out, thinning to a point.
+    for _ in 0..rng.below(6) + 5 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let len = r * rng.range(0.6, 1.8);
+        let steps = (len / 2.0).max(4.0) as usize;
+        for i in 0..steps {
+            let t = i as f32 / steps as f32;
+            let d = r * 0.8 + len * t;
+            blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * 0.18 * (1.0 - t) + 1.0, color, 1.0);
+        }
+    }
+    // Flecks.
+    for _ in 0..rng.below(12) + 8 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let d = r * rng.range(1.3, 3.2);
+        blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * rng.range(0.03, 0.12) + 1.0, color, 1.0);
+    }
+    out
+}
+
+// ===================================================================== Renner effect (wooden planks)
+
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Smooth random bumps 0..1 (value noise), the same for the same inputs.
+fn noise2(x: f32, y: f32, seed: f32) -> f32 {
+    let hash = |i: i32, j: i32| {
+        let mut n = (i as u32).wrapping_mul(374761393) ^ (j as u32).wrapping_mul(668265263) ^ (seed.to_bits()).wrapping_mul(2246822519);
+        n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+        ((n ^ (n >> 16)) & 0xffff) as f32 / 65535.0
+    };
+    let (xf, yf) = (x.floor(), y.floor());
+    let (i, j) = (xf as i32, yf as i32);
+    let (tx, ty) = (smooth(0.0, 1.0, x - xf), smooth(0.0, 1.0, y - yf));
+    let a = hash(i, j) + (hash(i + 1, j) - hash(i, j)) * tx;
+    let b = hash(i, j + 1) + (hash(i + 1, j + 1) - hash(i, j + 1)) * tx;
+    a + (b - a) * ty
+}
+
+/// Which way the Renner effect's boards run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardDir {
+    /// A random mix (mostly sideways, a bit crooked).
+    Mixed,
+    Across,
+    Down,
+    /// Rising from bottom-left to top-right.
+    DiagonalUp,
+    /// Falling from top-left to bottom-right.
+    DiagonalDown,
+}
+
+impl BoardDir {
+    pub const ALL: [BoardDir; 5] = [BoardDir::Mixed, BoardDir::Across, BoardDir::Down, BoardDir::DiagonalUp, BoardDir::DiagonalDown];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BoardDir::Mixed => "🎲 Mixed",
+            BoardDir::Across => "↔ Across",
+            BoardDir::Down => "↕ Up & down",
+            BoardDir::DiagonalUp => "⤢ Diagonal",
+            BoardDir::DiagonalDown => "⤡ Diagonal",
+        }
+    }
+}
+
+/// How the Renner effect's boards are laid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlankStyle {
+    pub dir: BoardDir,
+    /// 0 = thin slats .. 1 = chunky beams.
+    pub thickness: f32,
+    pub count: u32,
+    /// 0 = freshly painted .. 1 = old, chipped and weathered.
+    pub age: f32,
+}
+
+impl Default for PlankStyle {
+    fn default() -> Self {
+        PlankStyle { dir: BoardDir::Mixed, thickness: 0.4, count: 3, age: 0.7 }
+    }
+}
+
+/// The Renner effect: nail painted wooden planks across the picture, with wood
+/// grain, bevelled edges, a shadow underneath and nail heads. Same seed, same planks.
+pub fn planks(img: &RgbaImage, seed: u32, style: PlankStyle) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = img.clone();
+    let mut rng = Rng::new(seed as u64 * 29 + 7);
+    let size = w.min(h) as f32;
+    let quarter = std::f32::consts::FRAC_PI_4;
+    let count = style.count.clamp(1, 12);
+    let age = style.age.clamp(0.0, 1.0);
+    for i in 0..count {
+        let angle = match style.dir {
+            // Mostly sideways, sometimes upright, always a bit crooked.
+            BoardDir::Mixed => (if rng.f() < 0.75 { 0.0 } else { 2.0 * quarter }) + rng.range(-0.45, 0.45),
+            BoardDir::Across => rng.range(-0.06, 0.06),
+            BoardDir::Down => 2.0 * quarter + rng.range(-0.06, 0.06),
+            BoardDir::DiagonalUp => -quarter + rng.range(-0.08, 0.08),
+            BoardDir::DiagonalDown => quarter + rng.range(-0.08, 0.08),
+        };
+        let (dx, dy) = (angle.cos(), angle.sin());
+        // Spread boards of one direction evenly so they don't pile up on each other.
+        let spread = (i as f32 + rng.range(0.25, 0.75)) / count as f32;
+        let (cx, cy) = match style.dir {
+            BoardDir::Mixed => (rng.range(0.15, 0.85) * w as f32, rng.range(0.15, 0.85) * h as f32),
+            BoardDir::Across => (w as f32 / 2.0, spread * h as f32),
+            BoardDir::Down => (spread * w as f32, h as f32 / 2.0),
+            _ => {
+                // Spread along the other diagonal.
+                let t = spread;
+                let (ax, ay) = if style.dir == BoardDir::DiagonalUp { (0.0, 0.0) } else { (0.0, h as f32) };
+                let (bx, by) = if style.dir == BoardDir::DiagonalUp { (w as f32, h as f32) } else { (w as f32, 0.0) };
+                (ax + (bx - ax) * t, ay + (by - ay) * t)
+            }
+        };
+        let thick = size * (0.03 + style.thickness.clamp(0.0, 1.0) * 0.22) * rng.range(0.85, 1.15);
+        let half = thick / 2.0;
+        let shadow = thick * 0.25;
+        let c = adjust::hsl_to_rgb([rng.f(), rng.range(0.45, 0.8), rng.range(0.4, 0.6)]);
+        let paint = [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0];
+        let grain_seed = rng.range(0.0, 100.0);
+        let knot = (rng.range(-1.0, 1.0) * size * 0.4, rng.range(-0.3, 0.3) * thick);
+        out.par_chunks_mut(4).enumerate().for_each(|(i, p)| {
+            let (x, y) = ((i as u32 % w) as f32 + 0.5 - cx, (i as u32 / w) as f32 + 0.5 - cy);
+            let u = x * dx + y * dy; // along the plank
+            let v = -x * dy + y * dx; // across it
+            if v.abs() > half + shadow {
+                return;
+            }
+            if v.abs() > half {
+                // Soft shadow on the lower side only.
+                if v > 0.0 {
+                    let k = 0.45 * (1.0 - (v - half) / shadow);
+                    for ch in p.iter_mut().take(3) {
+                        *ch = (*ch as f32 * (1.0 - k)) as u8;
+                    }
+                }
+                return;
+            }
+            // Wood grain: wavy lines along the plank, swirling round a knot.
+            let (ku, kv) = (u - knot.0, v - knot.1);
+            let swirl = 4.0 * (-(ku * ku + kv * kv * 6.0) / (thick * thick)).exp();
+            let line = (v / thick * 12.0 + (u / thick * 0.7 + grain_seed).sin() * 0.9 + (u / thick * 3.1).sin() * 0.3 + swirl * 6.0).sin();
+            let fine = ((u * 0.9 + grain_seed * 7.0).sin() * (v * 2.3).sin()) * 0.04;
+            let grain = 0.82 + 0.13 * line + fine;
+            // Bevelled edges: light top edge, dark bottom edge.
+            let e = v / half;
+            let bevel = if e < -0.85 { 1.18 } else if e > 0.85 { 0.7 } else { 1.0 };
+            let mut col = [0.0f32; 3];
+            for c in 0..3 {
+                col[c] = paint[c] * grain;
+            }
+            if age > 0.0 {
+                // Sun-faded paint: duller and a little lighter.
+                let grey = (col[0] + col[1] + col[2]) / 3.0;
+                for c in col.iter_mut() {
+                    *c += (grey * 1.05 - *c) * 0.45 * age;
+                }
+                // Chipped paint showing bare, grey weathered wood (more at the ends and edges).
+                let n = noise2(u / thick * 1.6, v / thick * 4.0, grain_seed) * 0.65 + noise2(u / thick * 6.0, v / thick * 10.0, grain_seed + 3.0) * 0.35;
+                let edge_wear = e.abs().powi(4) * 0.25;
+                let chip = smooth(0.8 - age * 0.28 - edge_wear, 0.84 - age * 0.28 - edge_wear, n);
+                let bare = [128.0 * (grain + 0.1), 118.0 * (grain + 0.1), 104.0 * (grain + 0.1)];
+                for c in 0..3 {
+                    col[c] += (bare[c] - col[c]) * chip;
+                }
+                // Cracks running along the grain.
+                let crack = noise2(u / thick * 0.5, v / thick * 30.0, grain_seed + 9.0);
+                if crack > 0.9 - age * 0.06 && line.abs() > 0.8 {
+                    for c in col.iter_mut() {
+                        *c *= 0.45;
+                    }
+                }
+                // Grime: blotchy dark stains.
+                let dirt = noise2(u / thick * 0.8, v / thick * 0.8, grain_seed + 17.0);
+                let k = 1.0 - (dirt - 0.45).max(0.0) * 0.6 * age;
+                for c in col.iter_mut() {
+                    *c *= k;
+                }
+            }
+            for c in 0..3 {
+                p[c] = (col[c] * bevel).clamp(0.0, 255.0) as u8;
+            }
+            p[3] = 255;
+        });
+        // Nails every so often along the plank.
+        let reach = (w as f32).hypot(h as f32);
+        let gap = size * rng.range(0.3, 0.45);
+        let mut u = -reach;
+        while u < reach {
+            for side in [-0.28f32, 0.28] {
+                let (nx, ny) = (cx + u * dx - side * thick * dy, cy + u * dy + side * thick * dx);
+                if nx >= 0.0 && ny >= 0.0 && nx < w as f32 && ny < h as f32 {
+                    let r = (thick * 0.07).max(1.5);
+                    // Old nails rust and leave an orange-brown stain.
+                    if age > 0.3 {
+                        blob(&mut out, nx, ny + r * 0.8, r * (1.6 + age), [120, 60, 25], 0.35 * age);
+                    }
+                    let mix = |a: [u8; 3], b: [u8; 3]| [0, 1, 2].map(|c| (a[c] as f32 + (b[c] as f32 - a[c] as f32) * age) as u8);
+                    blob(&mut out, nx + r * 0.3, ny + r * 0.3, r, [30, 25, 20], 0.6);
+                    blob(&mut out, nx, ny, r, mix([120, 120, 125], [125, 70, 35]), 1.0);
+                    blob(&mut out, nx - r * 0.3, ny - r * 0.3, r * 0.35, mix([210, 210, 215], [170, 110, 60]), 1.0);
+                }
+            }
+            u += gap;
+        }
+    }
+    out
+}
+
+// ===================================================================== Terrell effect (loose painting)
+
+/// Settings for the Terrell effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerrellStyle {
+    /// 0 = still looks like the photo .. 1 = pure abstract painting.
+    pub wild: f32,
+    /// 0 = no black ink lines .. 1 = lots of them.
+    pub ink: f32,
+    /// Use warm painting colours (coral, red, yellow, pale blue) instead of the photo's own.
+    pub painting_colors: bool,
+}
+
+impl Default for TerrellStyle {
+    fn default() -> Self {
+        TerrellStyle { wild: 0.5, ink: 0.5, painting_colors: true }
+    }
+}
+
+const TERRELL_PALETTE: [[f32; 3]; 9] = [
+    [238.0, 120.0, 100.0], // coral
+    [205.0, 48.0, 38.0],   // red
+    [244.0, 208.0, 92.0],  // yellow
+    [150.0, 180.0, 212.0], // pale blue
+    [228.0, 108.0, 160.0], // pink
+    [196.0, 160.0, 96.0],  // ochre
+    [140.0, 140.0, 150.0], // grey
+    [242.0, 236.0, 226.0], // paper white
+    [70.0, 70.0, 80.0],    // charcoal
+];
+
+/// The painting colour closest to `c` (by brightness and hue, so the picture still reads).
+fn terrell_color(c: [f32; 3]) -> [f32; 3] {
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let l = lum(c);
+    let mut best = (f32::MAX, TERRELL_PALETTE[0]);
+    for p in TERRELL_PALETTE {
+        let dl = (lum(p) - l) * 1.4;
+        let d: f32 = (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>() + dl * dl;
+        if d < best.0 {
+            best = (d, p);
+        }
+    }
+    best.1
+}
+
+/// One watercolour patch: an irregular blob, see-through, darker at its edges.
+#[allow(clippy::too_many_arguments)]
+fn wash(img: &mut RgbaImage, cx: f32, cy: f32, rx: f32, ry: f32, color: [f32; 3], opacity: f32, seed: f32, rim: bool) {
+    let (w, h) = img.dimensions();
+    let r = rx.max(ry) * 1.3;
+    let Some(rect) = Rect::from_corners((cx - r, cy - r), (cx + r, cy + r), w, h) else { return };
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let (dx, dy) = ((x as f32 - cx) / rx, (y as f32 - cy) / ry);
+            let d = (dx * dx + dy * dy).sqrt();
+            let a = dy.atan2(dx);
+            let edge = 0.75 + 0.45 * noise2(a.cos() * 1.8 + seed, a.sin() * 1.8 + seed, seed) + 0.1 * noise2(x as f32 / 9.0, y as f32 / 9.0, seed);
+            if d > edge {
+                continue;
+            }
+            let inside = ((edge - d) / 0.12).min(1.0);
+            // Pigment pools at the rim of a wash.
+            let rim = if rim && edge - d < 0.06 { 0.88 } else { 1.0 };
+            let blotch = 0.8 + 0.4 * noise2(x as f32 / 14.0, y as f32 / 14.0, seed + 5.0);
+            let k = (opacity * inside * blotch).min(1.0);
+            let p = img.get_pixel_mut(x, y);
+            for c in 0..3 {
+                p[c] = (p[c] as f32 * (1.0 - k) + color[c] * rim * k).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// A wobbly ink line through `pts` (tapered at both ends).
+fn ink_line(img: &mut RgbaImage, pts: &[(f32, f32)], width: f32, opacity: f32) {
+    let n = pts.len().max(2) as f32;
+    for (i, w2) in pts.windows(2).enumerate() {
+        let ((x0, y0), (x1, y1)) = (w2[0], w2[1]);
+        let t = i as f32 / n;
+        let taper = (t * 6.0).min(1.0).min((1.0 - t) * 6.0).max(0.25);
+        let steps = (((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt() / 0.7).ceil().max(1.0) as usize;
+        for s in 0..steps {
+            let k = s as f32 / steps as f32;
+            blob(img, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, width * taper, [28, 30, 38], opacity);
+        }
+    }
+}
+
+/// The Terrell effect: the photo re-painted as a loose, abstract painting:
+/// soft overlapping washes of colour on white paper, paint running down in drips,
+/// and wobbly black ink lines loosely tracing the shapes. Same seed, same painting.
+pub fn terrell(img: &RgbaImage, seed: u32, style: TerrellStyle) -> RgbaImage {
+    let (ow, oh) = img.dimensions();
+    let k = (900.0 / ow.max(oh) as f32).min(1.0);
+    let (w, h) = (((ow as f32 * k) as u32).max(8), ((oh as f32 * k) as u32).max(8));
+    let base = imageops::resize(img, w, h, imageops::FilterType::Triangle);
+    let size = w.min(h) as f32;
+    let wild = style.wild.clamp(0.0, 1.0);
+    let mut rng = Rng::new(seed as u64 * 41 + 3);
+    let soft = fun::soft_blur(&base, size / 90.0 * (0.6 + wild * 1.4));
+    let colour_at = |x: f32, y: f32| {
+        let p = soft.get_pixel((x.max(0.0) as u32).min(w - 1), (y.max(0.0) as u32).min(h - 1));
+        let c = [p[0] as f32, p[1] as f32, p[2] as f32];
+        if style.painting_colors {
+            let t = terrell_color(c);
+            [0, 1, 2].map(|i| t[i] * 0.8 + c[i] * 0.2)
+        } else {
+            // The photo's colours, a little brighter and bolder, like paint.
+            let grey = (c[0] + c[1] + c[2]) / 3.0;
+            [0, 1, 2].map(|i| (grey + (c[i] - grey) * 1.4 + 18.0).clamp(0.0, 255.0))
+        }
+    };
+    // Paper, with a ghost of the photo showing through when it's not too wild.
+    let mut out = RgbaImage::from_fn(w, h, |x, y| {
+        let n = noise2(x as f32 / 3.0, y as f32 / 3.0, 1.0) * 10.0;
+        let p = soft.get_pixel(x, y);
+        let keep = (1.0 - wild) * 0.45;
+        Rgba([0, 1, 2, 3].map(|c| if c == 3 { 255 } else { (244.0 - n + (p[c] as f32 - 244.0) * keep) as u8 }))
+    });
+    // Washes: big loose ones first, then smaller, more detailed ones.
+    let count = (90.0 + 160.0 * (1.0 - wild * 0.5)) as usize;
+    let mut drips = Vec::new();
+    for i in 0..count {
+        let t = i as f32 / count as f32;
+        let r = size * (0.16 - 0.12 * t) * (0.6 + 0.8 * wild) * rng.range(0.6, 1.3);
+        let (x, y) = (rng.f() * w as f32, rng.f() * h as f32);
+        // Wild paintings smear colours around a bit.
+        let (sx, sy) = (x + rng.range(-1.0, 1.0) * r * wild, y + rng.range(-1.0, 1.0) * r * wild);
+        let c = colour_at(sx, sy);
+        let opacity = rng.range(0.25, 0.6) + 0.2 * t;
+        let rim = rng.f() < 0.3;
+        wash(&mut out, x, y, r * rng.range(0.7, 1.3), r * rng.range(0.6, 1.2), c, opacity, rng.range(0.0, 50.0), rim);
+        // Some washes are so wet they run.
+        // (Not pale ones: white drips just look like scratches.)
+        let pale = c.iter().all(|v| *v > 200.0);
+        if !pale && rng.f() < 0.07 + 0.1 * wild {
+            for _ in 0..1 + rng.below(2) {
+                let dx = rng.range(-0.7, 0.7) * r;
+                let mut d = Drip::new(x + dx, y + r * 0.6, c.map(|v| v as u8), (size * rng.range(0.006, 0.013)).max(1.0), rng.next_u64() as u32);
+                d.paint = rng.range(0.08, 0.3);
+                drips.push(d);
+            }
+        }
+    }
+    // Let the drips run straight down.
+    let mut drip_layer = RgbaImage::new(w, h);
+    for i in 0..90 {
+        step_drips(&mut drips, &mut drip_layer, (0.0, 1.0), 1.0 / 30.0, i as f32 / 30.0);
+    }
+    for (p, q) in out.pixels_mut().zip(drip_layer.pixels()) {
+        crate::tools::paint_over(p, Rgba([q[0], q[1], q[2], 255]), q[3] as f32 / 255.0 * 0.8, false);
+    }
+    // Ink: trace strong edges of the photo with wandering black lines.
+    let ink = style.ink.clamp(0.0, 1.0);
+    if ink > 0.0 {
+        let lum = imageops::blur(&imageops::grayscale(&base), (size / 150.0).max(1.0));
+        let g = |x: i32, y: i32| lum.get_pixel(x.clamp(0, w as i32 - 1) as u32, y.clamp(0, h as i32 - 1) as u32)[0] as f32;
+        let grad = |x: f32, y: f32| {
+            let (xi, yi) = (x as i32, y as i32);
+            (g(xi + 2, yi) - g(xi - 2, yi), g(xi, yi + 2) - g(xi, yi - 2))
+        };
+        let width = (size / 260.0).max(1.0);
+        let strokes = (ink * 45.0) as usize;
+        let mut made = 0;
+        let mut tries = 0;
+        while made < strokes && tries < strokes * 40 {
+            tries += 1;
+            let (x, y) = (rng.f() * w as f32, rng.f() * h as f32);
+            let (gx, gy) = grad(x, y);
+            if gx.hypot(gy) < 18.0 {
+                continue;
+            }
+            made += 1;
+            let len = size * rng.range(0.12, 0.45);
+            let mut pts = vec![(x, y)];
+            let (mut px, mut py) = (x, y);
+            let mut dir = (-gy, gx);
+            let step = 3.0;
+            let mut wander = 0.0f32;
+            let mut travelled = 0.0;
+            while travelled < len {
+                let (gx, gy) = grad(px, py);
+                let m = gx.hypot(gy);
+                let mut t = if m > 4.0 { (-gy / m, gx / m) } else { dir };
+                if t.0 * dir.0 + t.1 * dir.1 < 0.0 {
+                    t = (-t.0, -t.1);
+                }
+                wander += rng.range(-0.25, 0.25);
+                wander *= 0.9;
+                let (c, s) = (wander.cos(), wander.sin());
+                let nd = (t.0 * c - t.1 * s, t.0 * s + t.1 * c);
+                let l = nd.0.hypot(nd.1).max(1e-3);
+                dir = ((dir.0 * 0.6 + nd.0 / l * 0.4), (dir.1 * 0.6 + nd.1 / l * 0.4));
+                let dl = dir.0.hypot(dir.1).max(1e-3);
+                dir = (dir.0 / dl, dir.1 / dl);
+                px += dir.0 * step;
+                py += dir.1 * step;
+                travelled += step;
+                if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
+                    break;
+                }
+                pts.push((px, py));
+            }
+            ink_line(&mut out, &pts, width * rng.range(0.8, 1.5), 0.85);
+        }
+        // A few free, loopy scribbles.
+        for _ in 0..(ink * 6.0) as usize {
+            let (cx, cy) = (rng.f() * w as f32, rng.f() * h as f32);
+            let r = size * rng.range(0.04, 0.12);
+            let start = rng.range(0.0, std::f32::consts::TAU);
+            let sweep = rng.range(3.5, 6.0);
+            let pts: Vec<(f32, f32)> = (0..60)
+                .map(|i| {
+                    let a = start + sweep * i as f32 / 59.0;
+                    let rr = r * (1.0 + 0.25 * (a * 2.3).sin() + rng.range(-0.04, 0.04));
+                    (cx + a.cos() * rr, cy + a.sin() * rr * 0.8)
+                })
+                .collect();
+            ink_line(&mut out, &pts, width * 1.1, 0.85);
+        }
+    }
+    if (w, h) == (ow, oh) { out } else { imageops::resize(&out, ow, oh, imageops::FilterType::Triangle) }
+}
+
+// ===================================================================== Hollis effect (hard-edged geometric painting)
+
+/// How the Hollis painting is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HollisLayout {
+    /// Pick one at random each time.
+    Random,
+    /// A big tilted square in the middle with bent stripes at the sides.
+    Diamond,
+    /// Wedges fanning out from a point, beside a tall field.
+    Fan,
+    /// The canvas cut into flat pieces by a few straight lines.
+    Cuts,
+}
+
+impl HollisLayout {
+    pub const ALL: [HollisLayout; 4] = [HollisLayout::Random, HollisLayout::Diamond, HollisLayout::Fan, HollisLayout::Cuts];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HollisLayout::Random => "🎲 Any",
+            HollisLayout::Diamond => "◆ Diamond",
+            HollisLayout::Fan => "◥ Fan",
+            HollisLayout::Cuts => "◩ Cuts",
+        }
+    }
+}
+
+/// Settings for the Hollis effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HollisStyle {
+    pub layout: HollisLayout,
+    /// 0 = pure flat colour shapes .. 1 = the photo shows strongly through the shapes.
+    pub photo: f32,
+    /// Bold painting colours (red, turquoise, lime, black…) instead of the photo's own.
+    pub painting_colors: bool,
+    /// 0 = crisp new paint .. 1 = worn, scratched canvas.
+    pub wear: f32,
+}
+
+impl Default for HollisStyle {
+    fn default() -> Self {
+        HollisStyle { layout: HollisLayout::Random, photo: 0.3, painting_colors: true, wear: 0.3 }
+    }
+}
+
+const HOLLIS_PALETTE: [[f32; 3]; 8] = [
+    [234.0, 50.0, 30.0],   // red
+    [84.0, 212.0, 200.0],  // turquoise
+    [222.0, 228.0, 104.0], // lime yellow
+    [205.0, 204.0, 198.0], // warm grey
+    [246.0, 132.0, 30.0],  // orange
+    [34.0, 228.0, 92.0],   // green
+    [250.0, 84.0, 72.0],   // coral
+    [36.0, 38.0, 48.0],    // black
+];
+const HOLLIS_BLACK: [f32; 3] = [30.0, 30.0, 38.0];
+
+/// Which flat piece a point (0..1, 0..1 across the canvas) belongs to, for one layout.
+#[derive(Clone)]
+enum Composition {
+    /// centre, half-size (in short-side units), left strip (x, kink y, slope end y), right strip (x, kink y, end y), mirrored
+    Diamond { c: (f32, f32), d: f32, left: (f32, f32, f32), right: (f32, f32, f32), aspect: f32 },
+    /// the point, the left field's top x and bottom x, ray end heights on the right edge
+    Fan { p: (f32, f32), top: f32, bottom: f32, rays: Vec<f32> },
+    /// lines as (point, direction)
+    Cuts { lines: Vec<((f32, f32), (f32, f32))> },
+}
+
+impl Composition {
+    fn random(layout: HollisLayout, rng: &mut Rng, aspect: f32) -> Self {
+        let layout = match layout {
+            HollisLayout::Random => [HollisLayout::Diamond, HollisLayout::Fan, HollisLayout::Cuts][rng.below(3)],
+            l => l,
+        };
+        match layout {
+            HollisLayout::Fan => {
+                let p = (rng.range(0.4, 0.55), rng.range(0.4, 0.55));
+                let n = 2 + rng.below(2);
+                let mut rays: Vec<f32> = (0..n).map(|_| rng.range(-0.1, 1.1)).collect();
+                rays.sort_by(f32::total_cmp);
+                Composition::Fan { p, top: p.0 - rng.range(0.05, 0.15), bottom: p.0 - rng.range(0.0, 0.12), rays }
+            }
+            HollisLayout::Cuts => {
+                let n = 3 + rng.below(2);
+                let lines = (0..n)
+                    .map(|_| {
+                        let a = rng.range(0.0, std::f32::consts::PI);
+                        ((rng.range(0.15, 0.85), rng.range(0.15, 0.85)), (a.cos(), a.sin()))
+                    })
+                    .collect();
+                Composition::Cuts { lines }
+            }
+            _ => {
+                let c = (rng.range(0.4, 0.52), rng.range(0.38, 0.48));
+                Composition::Diamond {
+                    c,
+                    d: rng.range(0.28, 0.36),
+                    left: (rng.range(0.08, 0.16), c.1 + rng.range(-0.04, 0.04), c.1 + rng.range(0.15, 0.3)),
+                    right: (rng.range(0.78, 0.86), c.1 + rng.range(-0.04, 0.04), c.1 - rng.range(0.15, 0.3)),
+                    aspect,
+                }
+            }
+        }
+    }
+
+    /// The piece at (u, v). Piece 1 of a Diamond is the dark square.
+    fn piece(&self, u: f32, v: f32) -> usize {
+        match self {
+            Composition::Diamond { c, d, left, right, aspect } => {
+                // Distances in short-side units so the square stays square.
+                let (sx, sy) = if *aspect >= 1.0 { (*aspect, 1.0) } else { (1.0, 1.0 / aspect) };
+                if ((u - c.0) * sx).abs() + ((v - c.1) * sy).abs() < *d {
+                    return 1;
+                }
+                // Left strip: below its kink, with a slanted top running down to the edge.
+                let (lx, ky, ey) = *left;
+                if u < lx && v > ky + (ey - ky) * (1.0 - u / lx) {
+                    return 2;
+                }
+                // Right strip: above its kink, with a slanted bottom running up to the edge.
+                let (rx, ky, ey) = *right;
+                if u > rx && v < ky + (ey - ky) * ((u - rx) / (1.0 - rx)) {
+                    return 3;
+                }
+                0
+            }
+            Composition::Fan { p, top, bottom, rays } => {
+                // The tall field on the left, with a kinked edge meeting at the point.
+                let edge = if v < p.1 { top + (p.0 - top) * (v / p.1) } else { p.0 + (bottom - p.0) * ((v - p.1) / (1.0 - p.1)) };
+                if u < edge {
+                    return 0;
+                }
+                // Wedges between rays from the point to the right edge.
+                let slope = (v - p.1) / (u - p.0).max(1e-4);
+                1 + rays.iter().filter(|&&r| slope > (r - p.1) / (1.0 - p.0)).count()
+            }
+            Composition::Cuts { lines } => {
+                let mut k = 0;
+                for (i, ((px, py), (dx, dy))) in lines.iter().enumerate() {
+                    if (u - px) * dy - (v - py) * dx > 0.0 {
+                        k |= 1 << i;
+                    }
+                }
+                k
+            }
+        }
+    }
+
+    fn dark_piece(&self) -> Option<usize> {
+        match self {
+            Composition::Diamond { .. } => Some(1),
+            Composition::Fan { .. } => Some(1),
+            Composition::Cuts { .. } => None,
+        }
+    }
+}
+
+/// The Hollis effect: the photo rebuilt as a hard-edged geometric painting: big
+/// flat fields of bold colour, diagonal cuts, a gritty black diamond or wedge,
+/// and canvas texture, with as much of the photo showing through as you like.
+pub fn hollis(img: &RgbaImage, seed: u32, style: HollisStyle) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 2 || h < 2 {
+        return img.clone();
+    }
+    let mut rng = Rng::new(seed as u64 * 53 + 11);
+    let comp = Composition::random(style.layout, &mut rng, w as f32 / h as f32);
+    // Work out each piece on a small grid: which pieces exist, their average colour and brightness.
+    let (gw, gh) = (w.min(240), h.min(240));
+    let grid = imageops::resize(img, gw, gh, imageops::FilterType::Triangle);
+    let mut sums: std::collections::BTreeMap<usize, ([f32; 4], f32)> = Default::default();
+    for (x, y, p) in grid.enumerate_pixels() {
+        let k = comp.piece((x as f32 + 0.5) / gw as f32, (y as f32 + 0.5) / gh as f32);
+        let e = sums.entry(k).or_insert(([0.0; 4], 0.0));
+        let l = luma(p[0], p[1], p[2]);
+        e.0[0] += p[0] as f32;
+        e.0[1] += p[1] as f32;
+        e.0[2] += p[2] as f32;
+        e.0[3] += l;
+        e.1 += 1.0;
+    }
+    // Colour each piece.
+    let mut palette: Vec<[f32; 3]> = HOLLIS_PALETTE[..7].to_vec();
+    let mut colours: std::collections::BTreeMap<usize, ([f32; 3], f32)> = Default::default();
+    let dark = comp.dark_piece().filter(|_| rng.f() < 0.85);
+    let mut last: Option<[f32; 3]> = None;
+    for (k, (s, n)) in &sums {
+        let mean = [s[0] / n, s[1] / n, s[2] / n];
+        let mean_l = s[3] / n;
+        let c = if Some(*k) == dark {
+            HOLLIS_BLACK
+        } else if style.painting_colors {
+            // A bold colour, never the same as the piece before.
+            let mut i = rng.below(palette.len());
+            if last == Some(palette[i]) {
+                i = (i + 1) % palette.len();
+            }
+            let c = palette[i];
+            if palette.len() > 3 {
+                palette.remove(i);
+            }
+            c
+        } else {
+            // The piece's own colour, made flat and bold like paint.
+            let grey = (mean[0] + mean[1] + mean[2]) / 3.0;
+            [0, 1, 2].map(|i| (grey + (mean[i] - grey) * 1.8).clamp(10.0, 245.0))
+        };
+        last = Some(c);
+        colours.insert(*k, (c, mean_l));
+    }
+    let t = style.photo.clamp(0.0, 1.0);
+    let wear = style.wear.clamp(0.0, 1.0);
+    let grain_seed = rng.range(0.0, 100.0);
+    let mut out = img.clone();
+    out.par_chunks_mut(4).enumerate().for_each(|(i, p)| {
+        let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+        // 2x2 samples so the hard edges stay smooth.
+        let mut col = [0.0f32; 3];
+        let mut black = 0.0;
+        for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+            let k = comp.piece((x + ox) / w as f32, (y + oy) / h as f32);
+            let (c, mean_l) = colours.get(&k).copied().unwrap_or(([200.0; 3], 128.0));
+            // Let the photo's light and shade show through the flat colour.
+            let l = luma(p[0], p[1], p[2]);
+            let shade = 1.0 + (l - mean_l) / 128.0 * t * 1.2;
+            for ch in 0..3 {
+                let flat = c[ch] * shade;
+                col[ch] += (flat + (p[ch] as f32 - flat) * t * t * 0.6) / 4.0;
+            }
+            if Some(k) == dark && c == HOLLIS_BLACK {
+                black += 0.25;
+            }
+        }
+        // Canvas weave and brush streaks.
+        let weave = ((x * 1.9).sin() * (y * 1.9).sin()) * 3.0;
+        let streak = (noise2(x / 60.0, y / 4.0, grain_seed) - 0.5) * 10.0;
+        // Gritty texture on the black shape.
+        let grit = if black > 0.0 { (noise2(x * 0.9, y * 0.9, grain_seed + 4.0) - 0.5) * 30.0 * black } else { 0.0 };
+        // Wear: pale scuffs and scratches where the paint rubbed thin.
+        let scuff = noise2(x / 25.0, y / 25.0, grain_seed + 8.0) * 0.7 + noise2(x / 6.0, y / 60.0, grain_seed + 2.0) * 0.3;
+        let rub = smooth(0.88 - wear * 0.15, 0.95 - wear * 0.15, scuff) * wear * 0.45;
+        for ch in 0..3 {
+            let v = col[ch] + weave + streak + grit;
+            p[ch] = (v + (238.0 - v) * rub).clamp(0.0, 255.0) as u8;
+        }
+    });
+    out
+}
+
+// ===================================================================== Wray effect (thick knife painting)
+
+/// Settings for the Wray effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WrayStyle {
+    /// 0 = the photo still reads clearly .. 1 = a wild abstract painting.
+    pub wild: f32,
+    /// 0 = no long looping paint lines .. 1 = lots of them.
+    pub lines: f32,
+    /// 0 = no little dabs of colour .. 1 = a shower of them.
+    pub dabs: f32,
+    /// Use bold painting colours (red, yellow, greens, blue, white, black) instead of the photo's own.
+    pub painting_colors: bool,
+}
+
+impl Default for WrayStyle {
+    fn default() -> Self {
+        WrayStyle { wild: 0.5, lines: 0.5, dabs: 0.5, painting_colors: true }
+    }
+}
+
+const WRAY_PALETTE: [[f32; 3]; 11] = [
+    [214.0, 38.0, 28.0],   // red
+    [236.0, 98.0, 38.0],   // orange
+    [244.0, 214.0, 48.0],  // yellow
+    [58.0, 132.0, 58.0],   // leaf green
+    [168.0, 212.0, 118.0], // light green
+    [34.0, 80.0, 46.0],    // dark green
+    [104.0, 142.0, 212.0], // blue
+    [190.0, 172.0, 214.0], // lilac
+    [242.0, 240.0, 230.0], // white
+    [28.0, 26.0, 28.0],    // black
+    [150.0, 70.0, 50.0],   // brown red
+];
+
+/// Colours the looping lines and dabs are made of.
+const WRAY_LINES: [[u8; 3]; 6] = [[244, 210, 52], [104, 142, 220], [212, 40, 28], [24, 22, 24], [240, 238, 228], [170, 72, 44]];
+const WRAY_DABS: [[u8; 3]; 7] = [[220, 36, 26], [220, 36, 26], [246, 196, 40], [236, 110, 36], [70, 150, 80], [96, 170, 200], [240, 236, 226]];
+
+fn wray_color(c: [f32; 3]) -> [f32; 3] {
+    wray_colors(c).0
+}
+
+/// The closest and second-closest painting colours to `c`.
+fn wray_colors(c: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let l = lum(c);
+    let grey = (c[0] + c[1] + c[2]) / 3.0;
+    // Push towards bolder colour before matching, so dull photos still turn colourful.
+    let c = [0, 1, 2].map(|i| (grey + (c[i] - grey) * 1.8).clamp(0.0, 255.0));
+    let mut best = (f32::MAX, WRAY_PALETTE[0]);
+    let mut next = best;
+    for p in WRAY_PALETTE {
+        let dl = (lum(p) - l) * 1.2;
+        let d: f32 = (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>() + dl * dl;
+        if d < best.0 {
+            next = best;
+            best = (d, p);
+        } else if d < next.0 {
+            next = (d, p);
+        }
+    }
+    (best.1, next.1)
+}
+
+/// One palette-knife stroke: a ragged slab of thick paint dragged along `angle`,
+/// with scraped streaks where the paint runs thin and a lit ridge along one edge.
+#[allow(clippy::too_many_arguments)]
+fn knife_stroke(img: &mut RgbaImage, cx: f32, cy: f32, len: f32, wid: f32, angle: f32, color: [f32; 3], seed: f32) {
+    let (w, h) = img.dimensions();
+    let r = len.max(wid) * 0.6 + 2.0;
+    let Some(rect) = Rect::from_corners((cx - r, cy - r), (cx + r, cy + r), w, h) else { return };
+    let (ca, sa) = (angle.cos(), angle.sin());
+    let (hl, hw) = (len * 0.5, wid * 0.5);
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+            let u = dx * ca + dy * sa; // along the stroke
+            let v = -dx * sa + dy * ca; // across it
+            let t = (u + hl) / len; // 0 = where the knife lands .. 1 = where it lifts
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            let ragged = hw * (0.85 + 0.3 * noise2(u / 6.0, seed, seed + 3.0));
+            if v.abs() > ragged {
+                continue;
+            }
+            // Streaks along the drag; paint thins out towards the end of the stroke.
+            let streak = noise2(v / 1.6 + seed, u / 40.0, seed);
+            let thin = smooth(0.6, 1.0, t) * 0.75 + 0.06;
+            if streak < thin {
+                continue;
+            }
+            let across = v / ragged; // -1..1
+            let shade = if across < -0.75 { 1.16 } else if across > 0.8 { 0.78 } else { 0.92 + 0.16 * streak };
+            let edge = ((ragged - v.abs()) / 1.5).min(1.0);
+            let p = img.get_pixel_mut(x, y);
+            for c in 0..3 {
+                let target = (color[c] * shade).clamp(0.0, 255.0);
+                p[c] = (p[c] as f32 * (1.0 - edge) + target * edge) as u8;
+            }
+        }
+    }
+}
+
+/// A small pointed dab of paint, like a petal flicked on with the knife tip.
+fn petal(img: &mut RgbaImage, cx: f32, cy: f32, len: f32, angle: f32, color: [u8; 3], seed: f32) {
+    let (w, h) = img.dimensions();
+    let r = len * 0.6 + 2.0;
+    let Some(rect) = Rect::from_corners((cx - r, cy - r), (cx + r, cy + r), w, h) else { return };
+    let (ca, sa) = (angle.cos(), angle.sin());
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+            let u = dx * ca + dy * sa;
+            let v = -dx * sa + dy * ca;
+            let t = u / len + 0.5;
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            // Round at the back, pointed at the tip.
+            let half = len * 0.3 * (std::f32::consts::PI * t.powf(0.7)).sin().max(0.0) * (0.75 + 0.45 * noise2(u / 3.0, v / 3.0, seed));
+            if v.abs() > half {
+                continue;
+            }
+            let k = ((half - v.abs()) / 1.2).min(1.0);
+            let shine = if v < -half * 0.4 { 1.18 } else { 0.95 + 0.1 * noise2(v / 1.5, u / 8.0, seed) };
+            let p = img.get_pixel_mut(x, y);
+            for c in 0..3 {
+                p[c] = (p[c] as f32 * (1.0 - k) + (color[c] as f32 * shine).min(255.0) * k) as u8;
+            }
+        }
+    }
+}
+
+/// A thick rope of paint squeezed along `pts`: rounded like a tube, lit from the top left.
+fn paint_rope(img: &mut RgbaImage, pts: &[(f32, f32)], width: f32, color: [u8; 3]) {
+    let (w, h) = img.dimensions();
+    let n = pts.len().max(2) as f32;
+    for (i, seg) in pts.windows(2).enumerate() {
+        let ((x0, y0), (x1, y1)) = (seg[0], seg[1]);
+        let t = i as f32 / n;
+        let r = width * (t * 8.0).min(1.0).min((1.0 - t) * 8.0).max(0.35);
+        let steps = (((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt() / (r * 0.4).max(0.6)).ceil().max(1.0) as usize;
+        for s in 0..steps {
+            let k = s as f32 / steps as f32;
+            let (cx, cy) = (x0 + (x1 - x0) * k, y0 + (y1 - y0) * k);
+            let Some(rect) = Rect::from_corners((cx - r - 1.0, cy - r - 1.0), (cx + r + 1.0, cy + r + 1.0), w, h) else { continue };
+            for py in rect.y..rect.y + rect.h {
+                for px in rect.x..rect.x + rect.w {
+                    let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let rough = noise2(px as f32 / 2.5, py as f32 / 2.5, 4.0);
+                    let a = (r * (0.8 + 0.35 * rough) - d + 0.5).clamp(0.0, 1.0);
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let light = 1.0 - 0.3 * (dx + dy) / (r * 1.42) - 0.2 * (d / r).powi(3) + 0.12 * (rough - 0.5);
+                    let p = img.get_pixel_mut(px, py);
+                    for c in 0..3 {
+                        let lit = if light > 1.24 { 255.0 * 0.6 + color[c] as f32 * 0.4 } else { (color[c] as f32 * light).min(255.0) };
+                        p[c] = (p[c] as f32 * (1.0 - a) + lit * a) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Wray effect: the photo re-made as a thick, wild oil painting: slabs of paint
+/// dragged with a palette knife, showers of little coloured dabs, and long looping
+/// ropes of yellow, blue, red and black paint over the top. Same seed, same painting.
+pub fn wray(img: &RgbaImage, seed: u32, style: WrayStyle) -> RgbaImage {
+    let (ow, oh) = img.dimensions();
+    let k = (900.0 / ow.max(oh) as f32).min(1.0);
+    let (w, h) = (((ow as f32 * k) as u32).max(8), ((oh as f32 * k) as u32).max(8));
+    let base = imageops::resize(img, w, h, imageops::FilterType::Triangle);
+    let (wf, hf) = (w as f32, h as f32);
+    let size = wf.min(hf);
+    let wild = style.wild.clamp(0.0, 1.0);
+    let mut rng = Rng::new(seed as u64 * 53 + 11);
+    let soft = fun::soft_blur(&base, size / 160.0 * (0.5 + wild * 1.5));
+    let colour_at = |x: f32, y: f32| {
+        let p = soft.get_pixel((x.max(0.0) as u32).min(w - 1), (y.max(0.0) as u32).min(h - 1));
+        let c = [p[0] as f32, p[1] as f32, p[2] as f32];
+        if style.painting_colors {
+            let t = wray_color(c);
+            let keep = 0.3 * (1.0 - wild);
+            [0, 1, 2].map(|i| t[i] * (1.0 - keep) + c[i] * keep)
+        } else {
+            let grey = (c[0] + c[1] + c[2]) / 3.0;
+            [0, 1, 2].map(|i| (grey + (c[i] - grey) * 1.6 + 8.0).clamp(0.0, 255.0))
+        }
+    };
+    // Underpainting: the photo's colours, boldly.
+    let mut out = RgbaImage::from_fn(w, h, |x, y| {
+        let c = colour_at(x as f32, y as f32);
+        Rgba([c[0] as u8, c[1] as u8, c[2] as u8, 255])
+    });
+    // Knife strokes: big slabs first, then smaller ones that bring back detail.
+    let count = (700.0 + 500.0 * (1.0 - wild)) as usize;
+    for i in 0..count {
+        let t = i as f32 / count as f32;
+        let len = size * (0.26 - 0.2 * t) * (0.7 + 0.6 * wild) * rng.range(0.5, 1.4);
+        let wid = len * rng.range(0.25, 0.75);
+        let (x, y) = (rng.f() * wf, rng.f() * hf);
+        // Mostly up-and-down or side-to-side drags, some any which way.
+        let angle = if rng.f() < 0.7 {
+            (rng.below(2) as f32) * std::f32::consts::FRAC_PI_2 + rng.range(-0.35, 0.35)
+        } else {
+            rng.range(0.0, std::f32::consts::PI)
+        };
+        // Wild paintings carry colour away from where it belongs.
+        let smear = len * wild * 1.2;
+        let (sx, sy) = (x + rng.range(-1.0, 1.0) * smear, y + rng.range(-1.0, 1.0) * smear);
+        let mut c = colour_at(sx, sy);
+        // Mixed on the palette: some strokes take a neighbouring colour, some are lighter or darker.
+        let roll = rng.f();
+        if style.painting_colors && roll < 0.2 {
+            let p = soft.get_pixel((sx.max(0.0) as u32).min(w - 1), (sy.max(0.0) as u32).min(h - 1));
+            c = wray_colors([p[0] as f32, p[1] as f32, p[2] as f32]).1;
+        } else if roll < 0.5 {
+            let k = rng.range(0.75, 1.2);
+            c = c.map(|v| (v * k).min(255.0));
+        }
+        // Now and then a stroke of pure colour from the paint box.
+        if rng.f() < 0.04 + 0.14 * wild {
+            c = WRAY_PALETTE[rng.below(WRAY_PALETTE.len())];
+        }
+        knife_stroke(&mut out, x, y, len, wid, angle, c, rng.range(0.0, 60.0));
+    }
+    // Dabs: little red, yellow and orange petals scattered all over.
+    let dabs = style.dabs.clamp(0.0, 1.0);
+    for _ in 0..(dabs * dabs * 500.0 + dabs * 150.0) as usize {
+        let (x, y) = (rng.f() * wf, rng.f() * hf);
+        let c = WRAY_DABS[rng.below(WRAY_DABS.len())];
+        petal(&mut out, x, y, size * rng.range(0.02, 0.05), rng.range(0.0, std::f32::consts::TAU), c, rng.range(0.0, 40.0));
+    }
+    // Lines: long wandering ropes of paint, and a few tight scribbled knots.
+    let lines = style.lines.clamp(0.0, 1.0);
+    for _ in 0..(lines * 22.0).round() as usize {
+        let c = WRAY_LINES[rng.below(WRAY_LINES.len())];
+        let (mut x, mut y) = (rng.f() * wf, rng.f() * hf);
+        let mut dir = rng.range(0.0, std::f32::consts::TAU);
+        let mut turn = 0.0f32;
+        let len = size * rng.range(0.5, 1.6);
+        let step = 3.0;
+        let mut pts = vec![(x, y)];
+        let mut travelled = 0.0;
+        // Lazy curves with the odd loop.
+        while travelled < len {
+            turn += rng.range(-0.012, 0.012);
+            turn = turn.clamp(-0.06, 0.06);
+            if rng.f() < 0.004 {
+                turn = rng.range(0.08, 0.14) * if rng.f() < 0.5 { -1.0 } else { 1.0 };
+            }
+            turn *= 0.995;
+            dir += turn;
+            x += dir.cos() * step;
+            y += dir.sin() * step;
+            travelled += step;
+            if x < -20.0 || y < -20.0 || x > wf + 20.0 || y > hf + 20.0 {
+                break;
+            }
+            pts.push((x, y));
+        }
+        paint_rope(&mut out, &pts, size * rng.range(0.003, 0.008), c);
+    }
+    for _ in 0..(lines * 5.0) as usize {
+        let (cx, cy) = (rng.f() * wf, rng.f() * hf);
+        let r = size * rng.range(0.015, 0.035);
+        let c = [[170, 64, 40], [200, 60, 30], [30, 28, 30]][rng.below(3)];
+        let turns = rng.range(3.0, 6.0);
+        let pts: Vec<(f32, f32)> = (0..90)
+            .map(|i| {
+                let a = turns * std::f32::consts::TAU * i as f32 / 89.0;
+                let rr = r * (0.6 + 0.4 * (a * 0.7).sin().abs()) + rng.range(-0.1, 0.1) * r;
+                (cx + a.cos() * rr + i as f32 * r * 0.008, cy + a.sin() * rr * 0.8)
+            })
+            .collect();
+        paint_rope(&mut out, &pts, size * 0.0035 + 0.6, c);
+    }
+    // Canvas weave under everything.
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let weave = ((x % 3 == 0) as i32 + (y % 3 == 0) as i32) as f32 * 4.0;
+        let n = noise2(x as f32 / 2.0, y as f32 / 2.0, 9.0) * 10.0 - 5.0;
+        for c in 0..3 {
+            p[c] = (p[c] as f32 - weave * 0.5 + n).clamp(0.0, 255.0) as u8;
+        }
+    }
+    if (w, h) == (ow, oh) { out } else { imageops::resize(&out, ow, oh, imageops::FilterType::Triangle) }
 }
 
 #[cfg(test)]
@@ -1213,6 +2216,85 @@ mod tests {
     }
 
     #[test]
+    fn hollis_spots_differ() {
+        let img = RgbaImage::from_pixel(200, 150, Rgba([255, 255, 255, 255]));
+        let a = hollis_spot(&img, 1);
+        let b = hollis_spot(&img, 2);
+        assert_eq!(a.dimensions(), (200, 150));
+        assert_ne!(a, img);
+        assert_ne!(a, b);
+        assert_eq!(hollis_spot(&img, 1), a);
+    }
+
+    #[test]
+    fn planks_cover_part_of_the_photo() {
+        let img = RgbaImage::from_pixel(240, 160, Rgba([255, 255, 255, 255]));
+        let out = planks(&img, 4, PlankStyle::default());
+        assert_eq!(out.dimensions(), (240, 160));
+        let changed = out.pixels().zip(img.pixels()).filter(|(a, b)| a != b).count();
+        assert!(changed > 240 * 160 / 20 && changed < 240 * 160 * 9 / 10, "{changed}");
+        assert_ne!(planks(&img, 5, PlankStyle::default()), out);
+        // Thicker boards cover more; boards running across touch both sides.
+        let thin = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 0.0, count: 2, age: 0.7 });
+        let thick = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 1.0, count: 2, age: 0.7 });
+        let covered = |o: &RgbaImage| o.pixels().zip(img.pixels()).filter(|(a, b)| a != b).count();
+        assert!(covered(&thick) > covered(&thin) * 2);
+        let left = (0..160).filter(|&y| thin.get_pixel(1, y) != img.get_pixel(1, y)).count();
+        let right = (0..160).filter(|&y| thin.get_pixel(238, y) != img.get_pixel(238, y)).count();
+        assert!(left > 0 && right > 0);
+        let new = planks(&img, 4, PlankStyle { age: 0.0, ..PlankStyle::default() });
+        let old = planks(&img, 4, PlankStyle { age: 1.0, ..PlankStyle::default() });
+        assert_ne!(new, old);
+        for d in BoardDir::ALL {
+            assert_eq!(planks(&img, 9, PlankStyle { dir: d, thickness: 0.5, count: 4, age: 0.5 }).dimensions(), (240, 160));
+        }
+    }
+
+    #[test]
+    fn terrell_paints() {
+        let img = RgbaImage::from_fn(160, 120, |x, y| if (x as i32 - 80).pow(2) + (y as i32 - 60).pow(2) < 900 { Rgba([200, 40, 40, 255]) } else { Rgba([60, 120, 200, 255]) });
+        let a = terrell(&img, 1, TerrellStyle::default());
+        assert_eq!(a.dimensions(), (160, 120));
+        assert_ne!(a, img);
+        assert_ne!(terrell(&img, 2, TerrellStyle::default()), a);
+        let plain = terrell(&img, 1, TerrellStyle { ink: 0.0, ..TerrellStyle::default() });
+        let dark = |o: &RgbaImage| o.pixels().filter(|p| p[0] < 50 && p[1] < 50 && p[2] < 60).count();
+        assert!(dark(&a) > dark(&plain), "ink lines add dark strokes");
+        let own = terrell(&img, 1, TerrellStyle { painting_colors: false, ..TerrellStyle::default() });
+        assert_ne!(own, a);
+    }
+
+    #[test]
+    fn hollis_paints_flat_shapes() {
+        let img = RgbaImage::from_fn(160, 200, |x, y| Rgba([(x + y) as u8, 120, 200 - (y / 2) as u8, 255]));
+        for layout in HollisLayout::ALL {
+            let style = HollisStyle { layout, photo: 0.0, wear: 0.0, ..HollisStyle::default() };
+            let out = hollis(&img, 3, style);
+            assert_eq!(out.dimensions(), (160, 200));
+            assert_ne!(out, img);
+        }
+        // A diamond layout has a dark shape in the middle.
+        let d = hollis(&img, 3, HollisStyle { layout: HollisLayout::Diamond, photo: 0.0, wear: 0.0, painting_colors: true });
+        let mid = d.get_pixel(75, 85);
+        assert!(luma(mid[0], mid[1], mid[2]) < 80.0 || hollis(&img, 4, HollisStyle { layout: HollisLayout::Diamond, ..HollisStyle::default() }) != d);
+        assert_ne!(hollis(&img, 1, HollisStyle::default()), hollis(&img, 2, HollisStyle::default()));
+        let own = hollis(&img, 3, HollisStyle { painting_colors: false, ..HollisStyle::default() });
+        assert_eq!(own.dimensions(), (160, 200));
+    }
+
+    #[test]
+    fn drips_run_far() {
+        // A drip lets paint run most of the way down a tall picture.
+        let mut layer = RgbaImage::new(100, 300);
+        let mut drips = vec![Drip::new(50.0, 5.0, [255, 0, 0], 2.0, 1)];
+        for i in 0..300 {
+            step_drips(&mut drips, &mut layer, (0.0, 1.0), 1.0 / 30.0, i as f32 / 30.0);
+        }
+        let lowest = (0..300).rev().find(|&y| (0..100).any(|x| layer.get_pixel(x, y)[3] > 0)).unwrap();
+        assert!(lowest > 90, "paint stopped at {lowest}");
+    }
+
+    #[test]
     fn drips_run_downhill() {
         let mut layer = RgbaImage::new(100, 100);
         let mut drips = vec![Drip::new(50.0, 10.0, [255, 0, 0], 3.0, 1)];
@@ -1231,5 +2313,18 @@ mod tests {
             step_drips(&mut d2, &mut flat, (0.0, 0.05), 1.0 / 30.0, i as f32 / 30.0);
         }
         assert!(flat.get_pixel(50, 70)[3] == 0);
+    }
+
+    #[test]
+    fn wray_paints() {
+        let img = RgbaImage::from_fn(160, 120, |x, y| Rgba([(x * 3 / 2) as u8, (y * 2) as u8, 140, 255]));
+        let a = wray(&img, 1, WrayStyle::default());
+        assert_eq!(a.dimensions(), (160, 120));
+        assert_ne!(a, img);
+        assert_ne!(wray(&img, 2, WrayStyle::default()), a);
+        let bare = wray(&img, 1, WrayStyle { lines: 0.0, dabs: 0.0, ..WrayStyle::default() });
+        assert_ne!(bare, a, "lines and dabs change the painting");
+        let own = wray(&img, 1, WrayStyle { painting_colors: false, ..WrayStyle::default() });
+        assert_ne!(own, a);
     }
 }

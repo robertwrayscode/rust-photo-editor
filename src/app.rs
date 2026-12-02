@@ -192,6 +192,10 @@ enum Action {
     Pop3d,
     Mosaic,
     Ghost,
+    Hollis,
+    Planks,
+    Terrell,
+    Wray,
 }
 
 fn adjustment_presets() -> Vec<Adjustment> {
@@ -282,7 +286,11 @@ impl Action {
             Action::SecretMessage => "🔒 Secret Message…".into(),
             Action::LivingPhoto => "🎞 Living Photo…".into(),
             Action::Wild => "🤪 Wild Tools".into(),
-            Action::TiltPaint => "🎨 Tilt to Paint (Drips)".into(),
+            Action::TiltPaint => "🎨 Ebsen Effect (Tilt-to-Paint Drips)".into(),
+            Action::Hollis => "🟣 Hollis Effect (Geometric Painting)".into(),
+            Action::Planks => "🪵 Renner Effect (Wooden Planks)".into(),
+            Action::Terrell => "🖌 Terrell Effect (Loose Painting)".into(),
+            Action::Wray => "🌀 Wray Effect (Thick Knife Painting)".into(),
             Action::ShakeRemix => "🎲 Shake to Remix".into(),
             Action::TalkEdit => "🗣 Talk to Edit…".into(),
             Action::PhotoMusic => "🎵 Photo to Music…".into(),
