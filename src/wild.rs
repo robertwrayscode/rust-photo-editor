@@ -1205,6 +1205,9 @@ impl BoardDir {
 /// How the Renner effect's boards are laid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlankStyle {
+    pub layout: RennerLayout,
+    /// Old house-paint colours instead of the photo's own.
+    pub painting_colors: bool,
     pub dir: BoardDir,
     /// 0 = thin slats .. 1 = chunky beams.
     pub thickness: f32,
@@ -1215,13 +1218,16 @@ pub struct PlankStyle {
 
 impl Default for PlankStyle {
     fn default() -> Self {
-        PlankStyle { dir: BoardDir::Mixed, thickness: 0.4, count: 3, age: 0.7 }
+        PlankStyle { layout: RennerLayout::Wall, painting_colors: true, dir: BoardDir::Mixed, thickness: 0.4, count: 3, age: 0.7 }
     }
 }
 
 /// The Renner effect: nail painted wooden planks across the picture, with wood
 /// grain, bevelled edges, a shadow underneath and nail heads. Same seed, same planks.
 pub fn planks(img: &RgbaImage, seed: u32, style: PlankStyle) -> RgbaImage {
+    if style.layout != RennerLayout::Boards {
+        return renner_wall(img, seed, style);
+    }
     let (w, h) = img.dimensions();
     let mut out = img.clone();
     let mut rng = Rng::new(seed as u64 * 29 + 7);
@@ -1346,6 +1352,288 @@ pub fn planks(img: &RgbaImage, seed: u32, style: PlankStyle) -> RgbaImage {
         }
     }
     out
+}
+
+/// What the Renner effect builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RennerLayout {
+    /// The whole photo as a wall of tall upright boards, some with pointed tops.
+    Wall,
+    /// Long slanted slats fanning across, in two halves that meet at a seam.
+    Slats,
+    /// Blocks and strips of old wood fitted together like a patchwork.
+    Patchwork,
+    /// A few painted planks nailed on top of the photo.
+    Boards,
+}
+
+impl RennerLayout {
+    pub const ALL: [RennerLayout; 4] = [RennerLayout::Wall, RennerLayout::Slats, RennerLayout::Patchwork, RennerLayout::Boards];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RennerLayout::Wall => "🧱 Wall",
+            RennerLayout::Slats => "📐 Slats",
+            RennerLayout::Patchwork => "🧩 Patchwork",
+            RennerLayout::Boards => "🪵 On photo",
+        }
+    }
+}
+
+/// Old house-paint colours of the reclaimed boards.
+const RENNER_PALETTE: [[f32; 3]; 20] = [
+    [224.0, 126.0, 152.0], // pink
+    [206.0, 84.0, 140.0],  // hot pink
+    [104.0, 190.0, 206.0], // turquoise
+    [44.0, 64.0, 132.0],   // navy
+    [92.0, 140.0, 196.0],  // blue
+    [232.0, 204.0, 76.0],  // yellow
+    [222.0, 168.0, 52.0],  // mustard
+    [152.0, 98.0, 142.0],  // mauve
+    [128.0, 46.0, 42.0],   // dark red
+    [182.0, 82.0, 62.0],   // brick
+    [164.0, 214.0, 172.0], // mint
+    [192.0, 224.0, 122.0], // lime
+    [62.0, 108.0, 74.0],   // green
+    [92.0, 62.0, 112.0],   // purple
+    [140.0, 140.0, 134.0], // grey
+    [226.0, 220.0, 208.0], // white
+    [228.0, 132.0, 62.0],  // orange
+    [112.0, 74.0, 52.0],   // brown
+    [48.0, 44.0, 44.0],    // black
+    [232.0, 172.0, 140.0], // peach
+];
+
+fn renner_color(c: [f32; 3]) -> [f32; 3] {
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let l = lum(c);
+    let grey = (c[0] + c[1] + c[2]) / 3.0;
+    let c = [0, 1, 2].map(|i| (grey + (c[i] - grey) * 1.7).clamp(0.0, 255.0));
+    let mut best = (f32::MAX, RENNER_PALETTE[0]);
+    for p in RENNER_PALETTE {
+        let dl = (lum(p) - l) * 1.3;
+        let d: f32 = (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>() + dl * dl;
+        if d < best.0 {
+            best = (d, p);
+        }
+    }
+    best.1
+}
+
+/// The Renner wall: the whole photo rebuilt from old painted boards. Each board takes
+/// the colour of the part of the photo it covers, so the picture still shows through.
+fn renner_wall(img: &RgbaImage, seed: u32, style: PlankStyle) -> RgbaImage {
+    let (ow, oh) = img.dimensions();
+    let k = (900.0 / ow.max(oh) as f32).min(1.0);
+    let (w, h) = (((ow as f32 * k) as u32).max(8), ((oh as f32 * k) as u32).max(8));
+    let base = imageops::resize(img, w, h, imageops::FilterType::Triangle);
+    let (wf, hf) = (w as f32, h as f32);
+    let size = wf.min(hf);
+    let thick = style.thickness.clamp(0.0, 1.0);
+    let age = style.age.clamp(0.0, 1.0);
+    let mut rng = Rng::new(seed as u64 * 61 + 5);
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    let mut ids = vec![0u32; (w * h) as usize];
+    // Grain direction of each piece.
+    let mut angles: Vec<f32> = Vec::new();
+    match style.layout {
+        RennerLayout::Wall | RennerLayout::Boards => {
+            let mut x0 = 0.0;
+            while x0 < wf {
+                let bw = (size * (0.025 + 0.075 * thick) * rng.range(0.5, 1.6)).max(3.0);
+                let x1 = x0 + bw;
+                // Pieces stacked up the board: (top y, shape, point height, id).
+                let mut segs = vec![(f32::MIN, 0u8, 0.0f32, angles.len() as u32)];
+                angles.push(half_pi + rng.range(-0.03, 0.03));
+                let mut y = rng.range(0.05, 0.5) * hf;
+                while y < hf {
+                    let shape = rng.below(3) as u8;
+                    segs.push((y, shape, bw * rng.range(0.4, 1.0), angles.len() as u32));
+                    angles.push(half_pi + rng.range(-0.03, 0.03));
+                    y += rng.range(0.1, 0.5) * hf;
+                }
+                let (cx, hw) = ((x0 + x1) / 2.0, bw / 2.0);
+                for px in (x0.max(0.0) as u32)..(x1.min(wf) as u32) {
+                    let fx = px as f32 + 0.5;
+                    let top = |s: &(f32, u8, f32, u32)| match s.1 {
+                        1 => s.0 - s.2 * (1.0 - ((fx - cx) / hw).abs().min(1.0)), // pointed
+                        2 => s.0 - s.2 * (fx - x0) / bw,                          // slanted
+                        _ => s.0,
+                    };
+                    for py in 0..h {
+                        let fy = py as f32;
+                        let id = segs.iter().rev().find(|s| top(s) <= fy).map_or(segs[0].3, |s| s.3);
+                        ids[(py * w + px) as usize] = id;
+                    }
+                }
+                x0 = x1;
+            }
+        }
+        RennerLayout::Slats => {
+            let seam = wf * rng.range(0.38, 0.62);
+            let lean = rng.range(-0.08, 0.08) * wf;
+            let seam_at = |y: f32| seam + (y / hf - 0.5) * lean;
+            // Each half: boundaries (y at the seam, slope, joint offset, joint length, first id).
+            let mut halves = Vec::new();
+            for _ in 0..2 {
+                let mut bands = Vec::new();
+                let mut y = -0.3 * hf;
+                let mut a: f32 = rng.range(-0.25, 0.25);
+                while y < 1.3 * hf {
+                    a = (a + rng.range(-0.06, 0.06)).clamp(-0.4, 0.4);
+                    let len = wf * rng.range(0.25, 1.0);
+                    bands.push((y, a.tan(), rng.range(0.0, len), len, angles.len() as u32));
+                    for _ in 0..8 {
+                        angles.push(a + rng.range(-0.01, 0.01));
+                    }
+                    y += (size * (0.015 + 0.05 * thick) * rng.range(0.5, 1.7)).max(2.0);
+                }
+                halves.push(bands);
+            }
+            for py in 0..h {
+                let fy = py as f32;
+                let sx = seam_at(fy);
+                for px in 0..w {
+                    let fx = px as f32;
+                    let bands = &halves[(fx >= sx) as usize];
+                    let dx = fx - sx;
+                    let b = bands.iter().rev().find(|b| b.0 + b.1 * dx <= fy).unwrap_or(&bands[0]);
+                    let seg = (((dx + b.2) / b.3).floor() as i32).rem_euclid(8) as u32;
+                    ids[(py * w + px) as usize] = b.4 + seg;
+                }
+            }
+        }
+        RennerLayout::Patchwork => {
+            let target = size * size * (0.006 + 0.03 * thick);
+            let mut stack = vec![(0.0f32, 0.0f32, wf, hf, 0u32)];
+            let mut leaves = Vec::new();
+            while let Some((x, y, rw, rh, depth)) = stack.pop() {
+                if rw * rh < target * rng.range(0.6, 1.6) || depth > 10 || rw < 4.0 || rh < 4.0 {
+                    leaves.push((x, y, rw, rh));
+                    continue;
+                }
+                // Mostly upright strips, sometimes a block across.
+                let upright = if rw > rh * 1.6 { true } else if rh > rw * 3.0 { false } else { rng.f() < 0.65 };
+                let t = rng.range(0.2, 0.8);
+                if upright {
+                    stack.push((x, y, rw * t, rh, depth + 1));
+                    stack.push((x + rw * t, y, rw * (1.0 - t), rh, depth + 1));
+                } else {
+                    stack.push((x, y, rw, rh * t, depth + 1));
+                    stack.push((x, y + rh * t, rw, rh * (1.0 - t), depth + 1));
+                }
+            }
+            for (x, y, rw, rh) in leaves {
+                let id = angles.len() as u32;
+                angles.push(if rh >= rw * 0.8 { half_pi } else { 0.0 } + rng.range(-0.02, 0.02));
+                for py in (y as u32)..((y + rh) as u32).min(h) {
+                    for px in (x as u32)..((x + rw) as u32).min(w) {
+                        ids[(py * w + px) as usize] = id;
+                    }
+                }
+            }
+        }
+    }
+    // Each piece's paint: the colour of the photo underneath it, as old house paint.
+    let n = angles.len();
+    let mut sums = vec![[0.0f32; 4]; n];
+    for (i, p) in base.pixels().enumerate() {
+        let s = &mut sums[ids[i] as usize];
+        s[0] += p[0] as f32;
+        s[1] += p[1] as f32;
+        s[2] += p[2] as f32;
+        s[3] += 1.0;
+    }
+    let pieces: Vec<([f32; 3], [f32; 3], f32)> = sums
+        .iter()
+        .map(|s| {
+            let avg = if s[3] > 0.0 { [s[0] / s[3], s[1] / s[3], s[2] / s[3]] } else { [128.0; 3] };
+            let paint = if style.painting_colors {
+                let p = renner_color(avg);
+                [0, 1, 2].map(|i| p[i] * 0.82 + avg[i] * 0.18)
+            } else {
+                let grey = (avg[0] + avg[1] + avg[2]) / 3.0;
+                [0, 1, 2].map(|i| (grey + (avg[i] - grey) * 1.4).clamp(0.0, 255.0))
+            };
+            // Now and then an odd board that doesn't match its neighbours.
+            let paint = if style.painting_colors && rng.f() < 0.12 { RENNER_PALETTE[rng.below(RENNER_PALETTE.len())] } else { paint };
+            let shade = rng.range(0.88, 1.08);
+            // An older coat of a different colour, showing where the top coat has chipped.
+            let under = RENNER_PALETTE[rng.below(RENNER_PALETTE.len())];
+            (paint.map(|v| (v * shade).min(255.0)), under, rng.range(0.0, 100.0))
+        })
+        .collect();
+    let id_at = |x: i32, y: i32| ids[(y.clamp(0, h as i32 - 1) as u32 * w + x.clamp(0, w as i32 - 1) as u32) as usize];
+    let th = size * 0.05;
+    let mut out = RgbaImage::new(w, h);
+    out.par_chunks_mut(4).enumerate().for_each(|(i, p)| {
+        let (xi, yi) = ((i as u32 % w) as i32, (i as u32 / w) as i32);
+        let id = ids[i];
+        let (paint, under, gs) = pieces[id as usize];
+        let a = angles[id as usize];
+        let (x, y) = (xi as f32, yi as f32);
+        let (dx, dy) = (a.cos(), a.sin());
+        let u = x * dx + y * dy; // along the grain
+        let v = -x * dy + y * dx; // across it
+        let line = (v / th * 14.0 + (u / th * 0.5 + gs).sin() * 0.5 + (u / th * 2.3).sin() * 0.2).sin();
+        let grain = 0.93 + 0.06 * line;
+        let mut col = paint.map(|c| c * grain);
+        if age > 0.0 {
+            let grey = (col[0] + col[1] + col[2]) / 3.0;
+            for c in col.iter_mut() {
+                *c += (grey * 1.04 - *c) * 0.2 * age;
+            }
+            // Chips, long and thin along the grain: some show an older coat, some bare grey wood.
+            let n = noise2(u / th * 0.9, v / th * 4.0, gs) * 0.6 + noise2(u / th * 4.0, v / th * 12.0, gs + 3.0) * 0.4;
+            let n2 = noise2(u / th * 0.7, v / th * 2.5, gs + 30.0) * 0.7 + noise2(u / th * 3.0, v / th * 8.0, gs + 33.0) * 0.3;
+            let c1 = smooth(0.8 - age * 0.12, 0.82 - age * 0.12, n2);
+            let c2 = smooth(0.8 - age * 0.14, 0.82 - age * 0.14, n);
+            let bare = [130.0 * (grain + 0.05), 120.0 * (grain + 0.05), 106.0 * (grain + 0.05)];
+            for c in 0..3 {
+                col[c] += (under[c] * 0.9 - col[c]) * c1;
+                col[c] += (bare[c] - col[c]) * c2;
+            }
+            // Crackled paint.
+            let crackle = noise2(x / 2.2, y / 2.2, gs + 7.0);
+            if crackle > 0.93 - age * 0.04 {
+                for c in col.iter_mut() {
+                    *c *= 0.88;
+                }
+            }
+            // Old splashes of other paint.
+            if noise2(x / 3.0, y / 3.0, gs + 50.0) > 0.95 - age * 0.03 {
+                col = under;
+            }
+            // Grime.
+            let dirt = noise2(u / th * 0.7, v / th * 0.7, gs + 17.0);
+            let k = 1.0 - (dirt - 0.45).max(0.0) * 0.7 * age;
+            for c in col.iter_mut() {
+                *c *= k;
+            }
+        }
+        // Gaps between boards: dark seams, lit top/left edges.
+        let mut shade = 1.0f32;
+        for d in 1..=3 {
+            if id_at(xi + d, yi) != id || id_at(xi, yi + d) != id {
+                shade = shade.min([0.3, 0.6, 0.85][d as usize - 1]);
+            }
+            if d <= 2 && (id_at(xi - d, yi) != id || id_at(xi, yi - d) != id) {
+                shade = shade.max(1.12);
+            }
+        }
+        for c in 0..3 {
+            p[c] = (col[c] * shade).clamp(0.0, 255.0) as u8;
+        }
+        p[3] = 255;
+    });
+    // Little nails here and there.
+    let r = (size * 0.003).max(0.8);
+    for _ in 0..(n * 3).min(4000) {
+        let (x, y) = (rng.f() * wf, rng.f() * hf);
+        blob(&mut out, x + r * 0.4, y + r * 0.4, r, [30, 26, 22], 0.5);
+        blob(&mut out, x, y, r, [110, 96, 86], 0.9);
+    }
+    if (w, h) == (ow, oh) { out } else { imageops::resize(&out, ow, oh, imageops::FilterType::Triangle) }
 }
 
 // ===================================================================== Terrell effect (loose painting)
@@ -2227,26 +2515,41 @@ mod tests {
     }
 
     #[test]
+    fn renner_walls_cover_the_photo() {
+        let img = RgbaImage::from_fn(200, 150, |x, y| Rgba([(x + y) as u8, 200 - (y as u8), 90, 255]));
+        for layout in [RennerLayout::Wall, RennerLayout::Slats, RennerLayout::Patchwork] {
+            let style = PlankStyle { layout, ..PlankStyle::default() };
+            let out = planks(&img, 3, style);
+            assert_eq!(out.dimensions(), (200, 150));
+            let same = out.pixels().zip(img.pixels()).filter(|(a, b)| a == b).count();
+            assert!(same < 200 * 150 / 10, "{layout:?} covers the whole photo");
+            assert_ne!(planks(&img, 4, style), out);
+            assert_ne!(planks(&img, 3, PlankStyle { painting_colors: false, ..style }), out);
+        }
+    }
+
+    #[test]
     fn planks_cover_part_of_the_photo() {
         let img = RgbaImage::from_pixel(240, 160, Rgba([255, 255, 255, 255]));
-        let out = planks(&img, 4, PlankStyle::default());
+        let boards = PlankStyle { layout: RennerLayout::Boards, ..PlankStyle::default() };
+        let out = planks(&img, 4, boards);
         assert_eq!(out.dimensions(), (240, 160));
         let changed = out.pixels().zip(img.pixels()).filter(|(a, b)| a != b).count();
         assert!(changed > 240 * 160 / 20 && changed < 240 * 160 * 9 / 10, "{changed}");
-        assert_ne!(planks(&img, 5, PlankStyle::default()), out);
+        assert_ne!(planks(&img, 5, boards), out);
         // Thicker boards cover more; boards running across touch both sides.
-        let thin = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 0.0, count: 2, age: 0.7 });
-        let thick = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 1.0, count: 2, age: 0.7 });
+        let thin = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 0.0, count: 2, ..boards });
+        let thick = planks(&img, 4, PlankStyle { dir: BoardDir::Across, thickness: 1.0, count: 2, ..boards });
         let covered = |o: &RgbaImage| o.pixels().zip(img.pixels()).filter(|(a, b)| a != b).count();
         assert!(covered(&thick) > covered(&thin) * 2);
         let left = (0..160).filter(|&y| thin.get_pixel(1, y) != img.get_pixel(1, y)).count();
         let right = (0..160).filter(|&y| thin.get_pixel(238, y) != img.get_pixel(238, y)).count();
         assert!(left > 0 && right > 0);
-        let new = planks(&img, 4, PlankStyle { age: 0.0, ..PlankStyle::default() });
-        let old = planks(&img, 4, PlankStyle { age: 1.0, ..PlankStyle::default() });
+        let new = planks(&img, 4, PlankStyle { age: 0.0, ..boards });
+        let old = planks(&img, 4, PlankStyle { age: 1.0, ..boards });
         assert_ne!(new, old);
         for d in BoardDir::ALL {
-            assert_eq!(planks(&img, 9, PlankStyle { dir: d, thickness: 0.5, count: 4, age: 0.5 }).dimensions(), (240, 160));
+            assert_eq!(planks(&img, 9, PlankStyle { dir: d, thickness: 0.5, count: 4, age: 0.5, ..boards }).dimensions(), (240, 160));
         }
     }
 

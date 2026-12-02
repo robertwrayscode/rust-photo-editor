@@ -292,7 +292,7 @@ impl PhotoApp {
                 self.wild.renner_seed = platform::random_seed();
                 self.wild.renner_applied = None;
                 self.apply_renner();
-                self.status = "🪵 Renner effect! Pick which way the boards go and how thick they are.".into();
+                self.status = "🪵 Renner effect! Pick Wall, Slats or Patchwork, or 🪵 On photo for planks nailed on top.".into();
             }
             Action::Ghost => {
                 self.cancel_dialog();
@@ -487,16 +487,29 @@ impl PhotoApp {
         let mut again = false;
         let mut keep = false;
         let style = &mut self.wild.renner;
-        egui::ScrollArea::horizontal().id_salt("renner_dirs").show(ui, |ui| {
+        egui::ScrollArea::horizontal().id_salt("renner_layouts").show(ui, |ui| {
             ui.horizontal(|ui| {
-                for d in wild::BoardDir::ALL {
-                    if ui.selectable_label(style.dir == d, d.name()).clicked() && style.dir != d {
-                        style.dir = d;
+                for l in wild::RennerLayout::ALL {
+                    if ui.selectable_label(style.layout == l, l.name()).clicked() && style.layout != l {
+                        style.layout = l;
                         again = true;
                     }
                 }
             });
         });
+        let on_photo = style.layout == wild::RennerLayout::Boards;
+        if on_photo {
+            egui::ScrollArea::horizontal().id_salt("renner_dirs").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for d in wild::BoardDir::ALL {
+                        if ui.selectable_label(style.dir == d, d.name()).clicked() && style.dir != d {
+                            style.dir = d;
+                            again = true;
+                        }
+                    }
+                });
+            });
+        }
         let mut slider = |r: egui::Response| {
             if r.drag_stopped() || (r.changed() && !r.dragged()) {
                 again = true;
@@ -508,16 +521,29 @@ impl PhotoApp {
             slider(ui.add(egui::Slider::new(&mut style.thickness, 0.0..=1.0).show_value(false).text("Thick")));
             slider(ui.add(egui::Slider::new(&mut style.age, 0.0..=1.0).show_value(false).text("Old")));
         });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().slider_width = width;
-            slider(ui.add(egui::Slider::new(&mut style.count, 1..=8).text("Boards")));
-        });
+        if on_photo {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().slider_width = width;
+                slider(ui.add(egui::Slider::new(&mut style.count, 1..=8).text("Boards")));
+            });
+        } else {
+            ui.horizontal(|ui| {
+                if ui.selectable_label(style.painting_colors, "🎨 Paint colours").clicked() && !style.painting_colors {
+                    style.painting_colors = true;
+                    again = true;
+                }
+                if ui.selectable_label(!style.painting_colors, "📷 Photo colours").clicked() && style.painting_colors {
+                    style.painting_colors = false;
+                    again = true;
+                }
+            });
+        }
         ui.horizontal(|ui| {
             if ui.button(egui::RichText::new("🎲 New boards").size(16.0)).on_hover_text("Same settings, new colours and places").clicked() {
                 self.wild.renner_seed = platform::random_seed();
                 again = true;
             }
-            if ui.button("✔ Keep").on_hover_text("Keep these and nail more on top").clicked() {
+            if on_photo && ui.button("✔ Keep").on_hover_text("Keep these and nail more on top").clicked() {
                 keep = true;
             }
         });
