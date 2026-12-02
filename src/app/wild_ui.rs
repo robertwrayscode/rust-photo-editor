@@ -234,7 +234,7 @@ impl PhotoApp {
                     travelled: 0.0,
                     seed: 1,
                 });
-                self.status = "Ebsen effect: paint with your finger, then tilt your phone and the wet paint runs downhill!".into();
+                self.status = "Ibsen effect: paint with your finger, then tilt your phone and the wet paint runs downhill!".into();
             }
             Action::Pop3d => {
                 self.cancel_dialog();
@@ -398,7 +398,7 @@ impl PhotoApp {
                 Panel::Wray => "🌀 Wray effect",
                 Panel::Hollis => "🟣 Hollis effect",
                 Panel::Remix => "🎲 Shake to remix",
-                Panel::Drip => "🎨 Ebsen effect",
+                Panel::Drip => "🎨 Ibsen effect",
                 Panel::Pop => "🕶 3D pop",
                 Panel::None => "",
             });
@@ -762,7 +762,7 @@ impl PhotoApp {
     fn drip_ui(&mut self, ui: &mut egui::Ui) {
         let status = platform::motion().status;
         let Some(d) = &mut self.wild.drip else {
-            ui.label("Tap 🎨 Ebsen effect in the Wild menu to start.");
+            ui.label("Tap 🎨 Ibsen effect in the Wild menu to start.");
             return;
         };
         let mut splash = false;
@@ -1405,7 +1405,7 @@ impl PhotoApp {
 /// Button text for the wild menu on phones.
 fn short_label(a: &Action) -> &'static str {
     match a {
-        Action::TiltPaint => "🎨 Ebsen effect",
+        Action::TiltPaint => "🎨 Ibsen effect",
         Action::Hollis => "🟣 Hollis effect",
         Action::Planks => "🪵 Renner effect",
         Action::Terrell => "🖌 Terrell effect",
