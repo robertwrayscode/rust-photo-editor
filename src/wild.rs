@@ -1823,6 +1823,299 @@ pub fn hollis(img: &RgbaImage, seed: u32, style: HollisStyle) -> RgbaImage {
     out
 }
 
+// ===================================================================== Wray effect (thick knife painting)
+
+/// Settings for the Wray effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WrayStyle {
+    /// 0 = the photo still reads clearly .. 1 = a wild abstract painting.
+    pub wild: f32,
+    /// 0 = no long looping paint lines .. 1 = lots of them.
+    pub lines: f32,
+    /// 0 = no little dabs of colour .. 1 = a shower of them.
+    pub dabs: f32,
+    /// Use bold painting colours (red, yellow, greens, blue, white, black) instead of the photo's own.
+    pub painting_colors: bool,
+}
+
+impl Default for WrayStyle {
+    fn default() -> Self {
+        WrayStyle { wild: 0.5, lines: 0.5, dabs: 0.5, painting_colors: true }
+    }
+}
+
+const WRAY_PALETTE: [[f32; 3]; 11] = [
+    [214.0, 38.0, 28.0],   // red
+    [236.0, 98.0, 38.0],   // orange
+    [244.0, 214.0, 48.0],  // yellow
+    [58.0, 132.0, 58.0],   // leaf green
+    [168.0, 212.0, 118.0], // light green
+    [34.0, 80.0, 46.0],    // dark green
+    [104.0, 142.0, 212.0], // blue
+    [190.0, 172.0, 214.0], // lilac
+    [242.0, 240.0, 230.0], // white
+    [28.0, 26.0, 28.0],    // black
+    [150.0, 70.0, 50.0],   // brown red
+];
+
+/// Colours the looping lines and dabs are made of.
+const WRAY_LINES: [[u8; 3]; 6] = [[244, 210, 52], [104, 142, 220], [212, 40, 28], [24, 22, 24], [240, 238, 228], [170, 72, 44]];
+const WRAY_DABS: [[u8; 3]; 7] = [[220, 36, 26], [220, 36, 26], [246, 196, 40], [236, 110, 36], [70, 150, 80], [96, 170, 200], [240, 236, 226]];
+
+fn wray_color(c: [f32; 3]) -> [f32; 3] {
+    wray_colors(c).0
+}
+
+/// The closest and second-closest painting colours to `c`.
+fn wray_colors(c: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let l = lum(c);
+    let grey = (c[0] + c[1] + c[2]) / 3.0;
+    // Push towards bolder colour before matching, so dull photos still turn colourful.
+    let c = [0, 1, 2].map(|i| (grey + (c[i] - grey) * 1.8).clamp(0.0, 255.0));
+    let mut best = (f32::MAX, WRAY_PALETTE[0]);
+    let mut next = best;
+    for p in WRAY_PALETTE {
+        let dl = (lum(p) - l) * 1.2;
+        let d: f32 = (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>() + dl * dl;
+        if d < best.0 {
+            next = best;
+            best = (d, p);
+        } else if d < next.0 {
+            next = (d, p);
+        }
+    }
+    (best.1, next.1)
+}
+
+/// One palette-knife stroke: a ragged slab of thick paint dragged along `angle`,
+/// with scraped streaks where the paint runs thin and a lit ridge along one edge.
+#[allow(clippy::too_many_arguments)]
+fn knife_stroke(img: &mut RgbaImage, cx: f32, cy: f32, len: f32, wid: f32, angle: f32, color: [f32; 3], seed: f32) {
+    let (w, h) = img.dimensions();
+    let r = len.max(wid) * 0.6 + 2.0;
+    let Some(rect) = Rect::from_corners((cx - r, cy - r), (cx + r, cy + r), w, h) else { return };
+    let (ca, sa) = (angle.cos(), angle.sin());
+    let (hl, hw) = (len * 0.5, wid * 0.5);
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+            let u = dx * ca + dy * sa; // along the stroke
+            let v = -dx * sa + dy * ca; // across it
+            let t = (u + hl) / len; // 0 = where the knife lands .. 1 = where it lifts
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            let ragged = hw * (0.85 + 0.3 * noise2(u / 6.0, seed, seed + 3.0));
+            if v.abs() > ragged {
+                continue;
+            }
+            // Streaks along the drag; paint thins out towards the end of the stroke.
+            let streak = noise2(v / 1.6 + seed, u / 40.0, seed);
+            let thin = smooth(0.6, 1.0, t) * 0.75 + 0.06;
+            if streak < thin {
+                continue;
+            }
+            let across = v / ragged; // -1..1
+            let shade = if across < -0.75 { 1.16 } else if across > 0.8 { 0.78 } else { 0.92 + 0.16 * streak };
+            let edge = ((ragged - v.abs()) / 1.5).min(1.0);
+            let p = img.get_pixel_mut(x, y);
+            for c in 0..3 {
+                let target = (color[c] * shade).clamp(0.0, 255.0);
+                p[c] = (p[c] as f32 * (1.0 - edge) + target * edge) as u8;
+            }
+        }
+    }
+}
+
+/// A small pointed dab of paint, like a petal flicked on with the knife tip.
+fn petal(img: &mut RgbaImage, cx: f32, cy: f32, len: f32, angle: f32, color: [u8; 3], seed: f32) {
+    let (w, h) = img.dimensions();
+    let r = len * 0.6 + 2.0;
+    let Some(rect) = Rect::from_corners((cx - r, cy - r), (cx + r, cy + r), w, h) else { return };
+    let (ca, sa) = (angle.cos(), angle.sin());
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+            let u = dx * ca + dy * sa;
+            let v = -dx * sa + dy * ca;
+            let t = u / len + 0.5;
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            // Round at the back, pointed at the tip.
+            let half = len * 0.3 * (std::f32::consts::PI * t.powf(0.7)).sin().max(0.0) * (0.75 + 0.45 * noise2(u / 3.0, v / 3.0, seed));
+            if v.abs() > half {
+                continue;
+            }
+            let k = ((half - v.abs()) / 1.2).min(1.0);
+            let shine = if v < -half * 0.4 { 1.18 } else { 0.95 + 0.1 * noise2(v / 1.5, u / 8.0, seed) };
+            let p = img.get_pixel_mut(x, y);
+            for c in 0..3 {
+                p[c] = (p[c] as f32 * (1.0 - k) + (color[c] as f32 * shine).min(255.0) * k) as u8;
+            }
+        }
+    }
+}
+
+/// A thick rope of paint squeezed along `pts`: rounded like a tube, lit from the top left.
+fn paint_rope(img: &mut RgbaImage, pts: &[(f32, f32)], width: f32, color: [u8; 3]) {
+    let (w, h) = img.dimensions();
+    let n = pts.len().max(2) as f32;
+    for (i, seg) in pts.windows(2).enumerate() {
+        let ((x0, y0), (x1, y1)) = (seg[0], seg[1]);
+        let t = i as f32 / n;
+        let r = width * (t * 8.0).min(1.0).min((1.0 - t) * 8.0).max(0.35);
+        let steps = (((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt() / (r * 0.4).max(0.6)).ceil().max(1.0) as usize;
+        for s in 0..steps {
+            let k = s as f32 / steps as f32;
+            let (cx, cy) = (x0 + (x1 - x0) * k, y0 + (y1 - y0) * k);
+            let Some(rect) = Rect::from_corners((cx - r - 1.0, cy - r - 1.0), (cx + r + 1.0, cy + r + 1.0), w, h) else { continue };
+            for py in rect.y..rect.y + rect.h {
+                for px in rect.x..rect.x + rect.w {
+                    let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let rough = noise2(px as f32 / 2.5, py as f32 / 2.5, 4.0);
+                    let a = (r * (0.8 + 0.35 * rough) - d + 0.5).clamp(0.0, 1.0);
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let light = 1.0 - 0.3 * (dx + dy) / (r * 1.42) - 0.2 * (d / r).powi(3) + 0.12 * (rough - 0.5);
+                    let p = img.get_pixel_mut(px, py);
+                    for c in 0..3 {
+                        let lit = if light > 1.24 { 255.0 * 0.6 + color[c] as f32 * 0.4 } else { (color[c] as f32 * light).min(255.0) };
+                        p[c] = (p[c] as f32 * (1.0 - a) + lit * a) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Wray effect: the photo re-made as a thick, wild oil painting: slabs of paint
+/// dragged with a palette knife, showers of little coloured dabs, and long looping
+/// ropes of yellow, blue, red and black paint over the top. Same seed, same painting.
+pub fn wray(img: &RgbaImage, seed: u32, style: WrayStyle) -> RgbaImage {
+    let (ow, oh) = img.dimensions();
+    let k = (900.0 / ow.max(oh) as f32).min(1.0);
+    let (w, h) = (((ow as f32 * k) as u32).max(8), ((oh as f32 * k) as u32).max(8));
+    let base = imageops::resize(img, w, h, imageops::FilterType::Triangle);
+    let (wf, hf) = (w as f32, h as f32);
+    let size = wf.min(hf);
+    let wild = style.wild.clamp(0.0, 1.0);
+    let mut rng = Rng::new(seed as u64 * 53 + 11);
+    let soft = fun::soft_blur(&base, size / 160.0 * (0.5 + wild * 1.5));
+    let colour_at = |x: f32, y: f32| {
+        let p = soft.get_pixel((x.max(0.0) as u32).min(w - 1), (y.max(0.0) as u32).min(h - 1));
+        let c = [p[0] as f32, p[1] as f32, p[2] as f32];
+        if style.painting_colors {
+            let t = wray_color(c);
+            let keep = 0.3 * (1.0 - wild);
+            [0, 1, 2].map(|i| t[i] * (1.0 - keep) + c[i] * keep)
+        } else {
+            let grey = (c[0] + c[1] + c[2]) / 3.0;
+            [0, 1, 2].map(|i| (grey + (c[i] - grey) * 1.6 + 8.0).clamp(0.0, 255.0))
+        }
+    };
+    // Underpainting: the photo's colours, boldly.
+    let mut out = RgbaImage::from_fn(w, h, |x, y| {
+        let c = colour_at(x as f32, y as f32);
+        Rgba([c[0] as u8, c[1] as u8, c[2] as u8, 255])
+    });
+    // Knife strokes: big slabs first, then smaller ones that bring back detail.
+    let count = (700.0 + 500.0 * (1.0 - wild)) as usize;
+    for i in 0..count {
+        let t = i as f32 / count as f32;
+        let len = size * (0.26 - 0.2 * t) * (0.7 + 0.6 * wild) * rng.range(0.5, 1.4);
+        let wid = len * rng.range(0.25, 0.75);
+        let (x, y) = (rng.f() * wf, rng.f() * hf);
+        // Mostly up-and-down or side-to-side drags, some any which way.
+        let angle = if rng.f() < 0.7 {
+            (rng.below(2) as f32) * std::f32::consts::FRAC_PI_2 + rng.range(-0.35, 0.35)
+        } else {
+            rng.range(0.0, std::f32::consts::PI)
+        };
+        // Wild paintings carry colour away from where it belongs.
+        let smear = len * wild * 1.2;
+        let (sx, sy) = (x + rng.range(-1.0, 1.0) * smear, y + rng.range(-1.0, 1.0) * smear);
+        let mut c = colour_at(sx, sy);
+        // Mixed on the palette: some strokes take a neighbouring colour, some are lighter or darker.
+        let roll = rng.f();
+        if style.painting_colors && roll < 0.2 {
+            let p = soft.get_pixel((sx.max(0.0) as u32).min(w - 1), (sy.max(0.0) as u32).min(h - 1));
+            c = wray_colors([p[0] as f32, p[1] as f32, p[2] as f32]).1;
+        } else if roll < 0.5 {
+            let k = rng.range(0.75, 1.2);
+            c = c.map(|v| (v * k).min(255.0));
+        }
+        // Now and then a stroke of pure colour from the paint box.
+        if rng.f() < 0.04 + 0.14 * wild {
+            c = WRAY_PALETTE[rng.below(WRAY_PALETTE.len())];
+        }
+        knife_stroke(&mut out, x, y, len, wid, angle, c, rng.range(0.0, 60.0));
+    }
+    // Dabs: little red, yellow and orange petals scattered all over.
+    let dabs = style.dabs.clamp(0.0, 1.0);
+    for _ in 0..(dabs * dabs * 500.0 + dabs * 150.0) as usize {
+        let (x, y) = (rng.f() * wf, rng.f() * hf);
+        let c = WRAY_DABS[rng.below(WRAY_DABS.len())];
+        petal(&mut out, x, y, size * rng.range(0.02, 0.05), rng.range(0.0, std::f32::consts::TAU), c, rng.range(0.0, 40.0));
+    }
+    // Lines: long wandering ropes of paint, and a few tight scribbled knots.
+    let lines = style.lines.clamp(0.0, 1.0);
+    for _ in 0..(lines * 22.0).round() as usize {
+        let c = WRAY_LINES[rng.below(WRAY_LINES.len())];
+        let (mut x, mut y) = (rng.f() * wf, rng.f() * hf);
+        let mut dir = rng.range(0.0, std::f32::consts::TAU);
+        let mut turn = 0.0f32;
+        let len = size * rng.range(0.5, 1.6);
+        let step = 3.0;
+        let mut pts = vec![(x, y)];
+        let mut travelled = 0.0;
+        // Lazy curves with the odd loop.
+        while travelled < len {
+            turn += rng.range(-0.012, 0.012);
+            turn = turn.clamp(-0.06, 0.06);
+            if rng.f() < 0.004 {
+                turn = rng.range(0.08, 0.14) * if rng.f() < 0.5 { -1.0 } else { 1.0 };
+            }
+            turn *= 0.995;
+            dir += turn;
+            x += dir.cos() * step;
+            y += dir.sin() * step;
+            travelled += step;
+            if x < -20.0 || y < -20.0 || x > wf + 20.0 || y > hf + 20.0 {
+                break;
+            }
+            pts.push((x, y));
+        }
+        paint_rope(&mut out, &pts, size * rng.range(0.003, 0.008), c);
+    }
+    for _ in 0..(lines * 5.0) as usize {
+        let (cx, cy) = (rng.f() * wf, rng.f() * hf);
+        let r = size * rng.range(0.015, 0.035);
+        let c = [[170, 64, 40], [200, 60, 30], [30, 28, 30]][rng.below(3)];
+        let turns = rng.range(3.0, 6.0);
+        let pts: Vec<(f32, f32)> = (0..90)
+            .map(|i| {
+                let a = turns * std::f32::consts::TAU * i as f32 / 89.0;
+                let rr = r * (0.6 + 0.4 * (a * 0.7).sin().abs()) + rng.range(-0.1, 0.1) * r;
+                (cx + a.cos() * rr + i as f32 * r * 0.008, cy + a.sin() * rr * 0.8)
+            })
+            .collect();
+        paint_rope(&mut out, &pts, size * 0.0035 + 0.6, c);
+    }
+    // Canvas weave under everything.
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let weave = ((x % 3 == 0) as i32 + (y % 3 == 0) as i32) as f32 * 4.0;
+        let n = noise2(x as f32 / 2.0, y as f32 / 2.0, 9.0) * 10.0 - 5.0;
+        for c in 0..3 {
+            p[c] = (p[c] as f32 - weave * 0.5 + n).clamp(0.0, 255.0) as u8;
+        }
+    }
+    if (w, h) == (ow, oh) { out } else { imageops::resize(&out, ow, oh, imageops::FilterType::Triangle) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2020,5 +2313,18 @@ mod tests {
             step_drips(&mut d2, &mut flat, (0.0, 0.05), 1.0 / 30.0, i as f32 / 30.0);
         }
         assert!(flat.get_pixel(50, 70)[3] == 0);
+    }
+
+    #[test]
+    fn wray_paints() {
+        let img = RgbaImage::from_fn(160, 120, |x, y| Rgba([(x * 3 / 2) as u8, (y * 2) as u8, 140, 255]));
+        let a = wray(&img, 1, WrayStyle::default());
+        assert_eq!(a.dimensions(), (160, 120));
+        assert_ne!(a, img);
+        assert_ne!(wray(&img, 2, WrayStyle::default()), a);
+        let bare = wray(&img, 1, WrayStyle { lines: 0.0, dabs: 0.0, ..WrayStyle::default() });
+        assert_ne!(bare, a, "lines and dabs change the painting");
+        let own = wray(&img, 1, WrayStyle { painting_colors: false, ..WrayStyle::default() });
+        assert_ne!(own, a);
     }
 }
