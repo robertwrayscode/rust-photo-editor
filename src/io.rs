@@ -111,7 +111,7 @@ pub fn load_project(bytes: &[u8]) -> Result<Document, String> {
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic).map_err(|e| e.to_string())?;
     if &magic != MAGIC {
-        return Err("Not a Rust Photo Editor project file".into());
+        return Err("Not a RoboPhoto Editor project file".into());
     }
     let mut u32_ = || -> Result<u32, String> {
         let mut b = [0u8; 4];

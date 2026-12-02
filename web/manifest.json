@@ -1,6 +1,6 @@
 {
-  "name": "Rust Photo Editor",
-  "short_name": "Photo Editor",
+  "name": "RoboPhoto Editor",
+  "short_name": "RoboPhoto",
   "description": "A free photo editor with layers, brushes, selections and adjustments.",
   "start_url": "./",
   "scope": "./",

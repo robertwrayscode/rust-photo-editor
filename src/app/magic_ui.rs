@@ -538,7 +538,7 @@ impl PhotoApp {
                             ui.ctx().copy_text(code.clone());
                             status = Some("Recipe code copied.".to_string());
                         }
-                        if platform::PHONE_FILES && ui.button("📤 Send").clicked() && !platform::share_text(&format!("Try my photo look in Rust Photo Editor: {code}")) {
+                        if platform::PHONE_FILES && ui.button("📤 Send").clicked() && !platform::share_text(&format!("Try my photo look in RoboPhoto Editor: {code}")) {
                             ui.ctx().copy_text(code.clone());
                             status = Some("Recipe code copied.".to_string());
                         }

@@ -1,4 +1,4 @@
-# Rust Photo Editor
+# RoboPhoto Editor
 
 A fast, layer-based photo editor for **Windows, macOS and Linux**, written in Rust.
 The goal is Photoshop-class editing in a small, free, native app, plus some ideas that make everyday editing quicker.

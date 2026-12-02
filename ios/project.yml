@@ -33,7 +33,7 @@ targets:
     info:
       path: Shell/Info.plist
       properties:
-        CFBundleDisplayName: Photo Editor
+        CFBundleDisplayName: RoboPhoto
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true

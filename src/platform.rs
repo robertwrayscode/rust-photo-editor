@@ -599,6 +599,7 @@ mod ios {
     #[unsafe(no_mangle)]
     pub extern "C" fn photo_editor_start() {
         let options = eframe::NativeOptions::default();
+        // The app id stays the same as before the rename so saved settings are kept.
         let _ = eframe::run_native(
             "Rust Photo Editor",
             options,

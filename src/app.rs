@@ -639,7 +639,7 @@ impl PhotoApp {
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or("Untitled".into());
         let d = rfd::FileDialog::new();
         if project {
-            d.add_filter("Rust Photo Editor project", &["rpe"]).set_file_name(format!("{stem}.rpe")).save_file()
+            d.add_filter("RoboPhoto Editor project", &["rpe"]).set_file_name(format!("{stem}.rpe")).save_file()
         } else {
             d.add_filter("PNG", &["png"])
                 .add_filter("JPEG", &["jpg", "jpeg"])
@@ -1982,7 +1982,7 @@ impl eframe::App for PhotoApp {
         self.refresh(&ctx);
 
         let title = format!(
-            "{}{} — Rust Photo Editor",
+            "{}{} — RoboPhoto Editor",
             self.path.as_ref().map(|p| file_name(p)).unwrap_or("Untitled".into()),
             if self.modified { " •" } else { "" }
         );
