@@ -175,9 +175,26 @@
 
       // ---- voice: speech recognition where the browser has it
       var R = window.SpeechRecognition || window.webkitSpeechRecognition;
-      var sp = { supported: !!R, listening: false, heard: "", interim: "", error: "" };
+      var sp = { supported: !!R, listening: false, heard: "", interim: "", error: "", btn: null };
+      var dog = null;
+      function finish(err) {
+        if (dog) { clearTimeout(dog); dog = null; }
+        var r = sp.rec;
+        sp.rec = null;
+        if (r) {
+          r.onresult = r.onerror = r.onend = r.onstart = null;
+          try { r.abort(); } catch (e) {}
+        }
+        if (!sp.heard && sp.interim) sp.heard = sp.interim;
+        sp.interim = "";
+        if (err && !sp.heard) sp.error = err;
+        sp.listening = false;
+        wake();
+      }
       sp.start = function () {
         if (!R) { sp.error = "unsupported"; return false; }
+        // Never run two at once: iPhones hang if a second one starts.
+        if (sp.rec) finish();
         try {
           var r = new R();
           r.lang = navigator.language || "en-US";
@@ -190,25 +207,48 @@
               if (e.results[i].isFinal) fin += e.results[i][0].transcript; else mid += e.results[i][0].transcript;
             }
             sp.interim = mid;
-            if (fin) sp.heard = fin;
+            if (fin) { sp.heard = fin; finish(); return; }
             wake();
           };
-          r.onerror = function (e) { sp.error = e.error || "error"; sp.listening = false; wake(); };
-          r.onend = function () {
-            sp.listening = false;
-            // Some phones only give "interim" words: use them.
-            if (!sp.heard && sp.interim) sp.heard = sp.interim;
-            sp.interim = "";
-            wake();
-          };
+          r.onerror = function (e) { finish(e.error || "error"); };
+          r.onend = function () { finish(); };
           sp.error = ""; sp.heard = ""; sp.interim = "";
-          r.start();
-          sp.listening = true;
           sp.rec = r;
+          sp.listening = true;
+          r.start();
+          // Watchdog: some iPhones never report back. Give up after a while
+          // instead of listening forever.
+          dog = setTimeout(function () { finish(sp.interim ? "" : "timeout"); }, 9000);
+          wake();
           return true;
-        } catch (e) { sp.error = String(e && e.name || e); return false; }
+        } catch (e) { finish(String(e && e.name || e)); return false; }
       };
-      sp.stop = function () { if (sp.rec) try { sp.rec.stop(); } catch (e) {} };
+      sp.stop = function () { if (sp.rec) finish(); };
+      // iPhones only let a page use the microphone straight from a tap. The app tells
+      // us where its 🎤 button is (sp.btn, in canvas pixels), and we start listening
+      // right inside the tap, before the app itself even sees it.
+      sp.tapped = 0;
+      var lastTouch = 0;
+      function onTap(e) {
+        var b = sp.btn;
+        if (!b) return;
+        var t = e.changedTouches ? e.changedTouches[0] : e;
+        var c = document.getElementById("the_canvas_id");
+        if (!t || !c) return;
+        var r = c.getBoundingClientRect();
+        var x = t.clientX - r.left, y = t.clientY - r.top;
+        if (x >= b[0] && y >= b[1] && x <= b[0] + b[2] && y <= b[1] + b[3]) {
+          var now = Date.now();
+          // A finger tap also sends a "click" afterwards: only count the touch.
+          if (e.type === "touchend") lastTouch = now;
+          else if (now - lastTouch < 2000) return;
+          sp.tapped = now;
+          if (sp.listening) sp.stop(); else sp.start();
+        }
+      }
+      document.addEventListener("touchend", onTap, true);
+      document.addEventListener("click", onTap, true);
+      sp.setButton = function (x, y, w, h) { sp.btn = w > 0 ? [x, y, w, h] : null; };
       sp.take = function () { var t = sp.heard; sp.heard = ""; return t; };
 
       // ---- sound: play a WAV made by the app
