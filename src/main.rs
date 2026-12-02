@@ -8,13 +8,14 @@ fn main() -> eframe::Result {
     let make_options = |renderer| eframe::NativeOptions {
         renderer,
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Rust Photo Editor")
+            .with_title("RoboPhoto Editor")
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([360.0, 500.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
     let run = |renderer, open: Option<std::path::PathBuf>| {
+        // The app id stays the same as before the rename so saved settings are kept.
         eframe::run_native("Rust Photo Editor", make_options(renderer), Box::new(|cc| Ok(Box::new(app::PhotoApp::new(cc, open)))))
     };
     // Prefer the modern GPU path; fall back to OpenGL on machines where it isn't available.

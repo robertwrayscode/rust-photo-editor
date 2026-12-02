@@ -38,7 +38,7 @@ that adds the system photo picker and Share sheet. You build it on a Mac with Xc
 ## Send it to TestFlight (to install without the cable, or share with others)
 
 1. Go to [App Store Connect](https://appstoreconnect.apple.com) → **Apps** → **+** → **New App**.
-   Platform iOS, any name (e.g. "Rust Photo Editor"), and pick the same bundle identifier as in Xcode.
+   Platform iOS, any name (e.g. "RoboPhoto Editor"), and pick the same bundle identifier as in Xcode.
 2. In Xcode choose **Any iOS Device (arm64)** as the destination, then **Product → Archive**.
 3. When the Organizer window opens, click **Distribute App → App Store Connect → Upload** and accept the defaults.
 4. After 10–30 minutes the build appears in App Store Connect under **TestFlight**.

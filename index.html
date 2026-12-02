@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <!-- No browser zoom: the editor handles pinch-zoom itself. viewport-fit=cover uses the whole iPhone screen. -->
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>Rust Photo Editor</title>
+  <title>RoboPhoto Editor</title>
   <meta name="description" content="A free photo editor with layers, brushes, selections and adjustments.">
   <meta name="theme-color" content="#1b1b1b">
   <!-- Opens full screen, like an app, when added to the iPhone Home Screen -->
@@ -14,7 +14,7 @@
        get a page that is too short by the status bar's height and can't draw at the bottom
        of the screen. With "black" the page starts below the status bar and fits exactly. -->
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="Photo Editor">
+  <meta name="apple-mobile-web-app-title" content="RoboPhoto">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="manifest" href="manifest.json">
@@ -73,7 +73,7 @@
     <canvas id="the_canvas_id"></canvas>
     <div id="loading">
       <img src="icon-192.png" alt="">
-      <div>Loading Rust Photo Editor…</div>
+      <div>Loading RoboPhoto Editor…</div>
       <div class="spinner"></div>
     </div>
   </div>
@@ -176,54 +176,88 @@
       // ---- voice: speech recognition where the browser has it
       var R = window.SpeechRecognition || window.webkitSpeechRecognition;
       var sp = { supported: !!R, listening: false, heard: "", interim: "", error: "", btn: null };
-      var dog = null;
-      function finish(err) {
+      // One recogniser, used again and again: iPhones stop recording after the first
+      // time if old ones are thrown away (aborted) and new ones made.
+      var rec = null, busy = false, dog = null;
+      function done() {
         if (dog) { clearTimeout(dog); dog = null; }
-        var r = sp.rec;
-        sp.rec = null;
-        if (r) {
-          r.onresult = r.onerror = r.onend = r.onstart = null;
-          try { r.abort(); } catch (e) {}
-        }
+        busy = false;
         if (!sp.heard && sp.interim) sp.heard = sp.interim;
         sp.interim = "";
-        if (err && !sp.heard) sp.error = err;
         sp.listening = false;
         wake();
       }
+      function make() {
+        var r = new R();
+        r.lang = navigator.language || "en-US";
+        r.interimResults = true;
+        r.continuous = false;
+        r.maxAlternatives = 1;
+        r.onresult = function (e) {
+          if (r !== rec) return;
+          var fin = "", mid = "";
+          for (var i = e.resultIndex; i < e.results.length; i++) {
+            if (e.results[i].isFinal) fin += e.results[i][0].transcript; else mid += e.results[i][0].transcript;
+          }
+          sp.interim = mid;
+          if (fin) {
+            // Got it. Let the recogniser finish by itself (stop, never abort).
+            sp.heard = fin; sp.interim = ""; sp.listening = false;
+            try { r.stop(); } catch (x) {}
+          }
+          wake();
+        };
+        r.onerror = function (e) {
+          if (r !== rec) return;
+          var err = e.error || "error";
+          if (err !== "aborted" && !sp.heard) sp.error = err;
+          done();
+        };
+        r.onend = function () { if (r === rec) done(); };
+        return r;
+      }
       sp.start = function () {
         if (!R) { sp.error = "unsupported"; return false; }
-        // Never run two at once: iPhones hang if a second one starts.
-        if (sp.rec) finish();
+        sp.error = ""; sp.heard = ""; sp.interim = "";
+        if (busy && rec) {
+          // The last one is still shutting down: put it aside and use a fresh one.
+          var old = rec; rec = null;
+          try { old.abort(); } catch (x) {}
+        }
+        if (!rec) rec = make();
         try {
-          var r = new R();
-          r.lang = navigator.language || "en-US";
-          r.interimResults = true;
-          r.continuous = false;
-          r.maxAlternatives = 1;
-          r.onresult = function (e) {
-            var fin = "", mid = "";
-            for (var i = e.resultIndex; i < e.results.length; i++) {
-              if (e.results[i].isFinal) fin += e.results[i][0].transcript; else mid += e.results[i][0].transcript;
+          rec.start();
+        } catch (e) {
+          // Still running somehow: one more try with a fresh recogniser.
+          try { rec = make(); rec.start(); } catch (e2) { sp.error = String(e2 && e2.name || e2); return false; }
+        }
+        busy = true;
+        sp.listening = true;
+        // Watchdog: some iPhones never report back. Ask it to stop after a while,
+        // and if even that gets no answer, give up on this recogniser.
+        if (dog) clearTimeout(dog);
+        dog = setTimeout(function () {
+          dog = null;
+          var r = rec;
+          try { r.stop(); } catch (x) {}
+          setTimeout(function () {
+            if (busy && rec === r) {
+              rec = null;
+              try { r.abort(); } catch (x) {}
+              done();
+              if (!sp.heard) sp.error = "timeout";
+              wake();
             }
-            sp.interim = mid;
-            if (fin) { sp.heard = fin; finish(); return; }
-            wake();
-          };
-          r.onerror = function (e) { finish(e.error || "error"); };
-          r.onend = function () { finish(); };
-          sp.error = ""; sp.heard = ""; sp.interim = "";
-          sp.rec = r;
-          sp.listening = true;
-          r.start();
-          // Watchdog: some iPhones never report back. Give up after a while
-          // instead of listening forever.
-          dog = setTimeout(function () { finish(sp.interim ? "" : "timeout"); }, 9000);
-          wake();
-          return true;
-        } catch (e) { finish(String(e && e.name || e)); return false; }
+          }, 1500);
+        }, 9000);
+        wake();
+        return true;
       };
-      sp.stop = function () { if (sp.rec) finish(); };
+      sp.stop = function () {
+        if (rec && busy) { try { rec.stop(); } catch (x) {} }
+        sp.listening = false;
+        wake();
+      };
       // iPhones only let a page use the microphone straight from a tap. The app tells
       // us where its 🎤 button is (sp.btn, in canvas pixels), and we start listening
       // right inside the tap, before the app itself even sees it.
