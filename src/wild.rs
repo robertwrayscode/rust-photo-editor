@@ -1115,41 +1115,20 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
 
 // ===================================================================== Hollis effect
 
-/// The Hollis effect: a random splat of paint somewhere on the picture, with a
-/// lumpy edge, a few spikes and little flecks around it. Same seed, same splat.
+/// The Hollis Dot: one small round dot of paint somewhere on the picture,
+/// in a random bold colour. Same seed, same dot.
 pub fn hollis_spot(img: &RgbaImage, seed: u32) -> RgbaImage {
     let (w, h) = img.dimensions();
     let mut out = img.clone();
     let mut rng = Rng::new(seed as u64 * 13 + 101);
     let size = w.min(h) as f32;
-    let (cx, cy) = (rng.range(0.15, 0.85) * w as f32, rng.range(0.15, 0.85) * h as f32);
-    let r = size * rng.range(0.06, 0.14);
+    let (cx, cy) = (rng.range(0.1, 0.9) * w as f32, rng.range(0.1, 0.9) * h as f32);
+    let r = (size * rng.range(0.012, 0.03)).max(2.0);
     let c = adjust::hsl_to_rgb([rng.f(), rng.range(0.75, 1.0), rng.range(0.4, 0.6)]);
     let color = [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8];
-    // The lumpy middle: overlapping blobs.
     blob(&mut out, cx, cy, r, color, 1.0);
-    for _ in 0..7 {
-        let a = rng.range(0.0, std::f32::consts::TAU);
-        let d = r * rng.range(0.3, 0.75);
-        blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * rng.range(0.35, 0.65), color, 1.0);
-    }
-    // Spikes shooting out, thinning to a point.
-    for _ in 0..rng.below(6) + 5 {
-        let a = rng.range(0.0, std::f32::consts::TAU);
-        let len = r * rng.range(0.6, 1.8);
-        let steps = (len / 2.0).max(4.0) as usize;
-        for i in 0..steps {
-            let t = i as f32 / steps as f32;
-            let d = r * 0.8 + len * t;
-            blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * 0.18 * (1.0 - t) + 1.0, color, 1.0);
-        }
-    }
-    // Flecks.
-    for _ in 0..rng.below(12) + 8 {
-        let a = rng.range(0.0, std::f32::consts::TAU);
-        let d = r * rng.range(1.3, 3.2);
-        blob(&mut out, cx + a.cos() * d, cy + a.sin() * d, r * rng.range(0.03, 0.12) + 1.0, color, 1.0);
-    }
+    // A little shine so it looks like a drop of wet paint.
+    blob(&mut out, cx - r * 0.35, cy - r * 0.35, r * 0.22, [255, 255, 255], 0.45);
     out
 }
 
@@ -2512,6 +2491,9 @@ mod tests {
         assert_ne!(a, img);
         assert_ne!(a, b);
         assert_eq!(hollis_spot(&img, 1), a);
+        // Just a small dot, not a splat.
+        let painted = a.pixels().filter(|p| p[0] < 250 || p[1] < 250 || p[2] < 250).count();
+        assert!(painted > 0 && painted < 200 * 150 / 100, "{painted}");
     }
 
     #[test]
