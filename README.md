@@ -76,7 +76,7 @@ cargo run --release -- photo.jpg # open a photo straight away
 
 ### 🤪 Wild tools (tap 🤪 Wild on a phone, or the Wild menu on desktop)
 
-- **Ebsen effect** (tilt to paint): paint with your finger, then tilt the phone and the wet paint drips and runs a long way downhill. Rainbow paint and 💥 Splash included.
+- **Ibsen effect** (tilt to paint): paint with your finger, then tilt the phone and the wet paint drips and runs a long way downhill. Rainbow paint and 💥 Splash included.
 - **Hollis effect**: rebuilds the photo as a hard-edged geometric painting: big flat fields of bold colour, diagonal cuts and a gritty black diamond or wedge, on textured canvas. Choose the layout (diamond, fan, cuts or any), bold or photo colours, how much of the photo shows through and how worn it looks. 🟣 Hollis Dot puts a small round dot of paint somewhere on the picture (tap again for more).
 - **Terrell effect**: repaints the photo as a loose abstract painting: soft overlapping washes of colour on white paper, paint drips and wobbly black ink lines tracing the shapes. Sliders for how wild and how much ink, painting colours or the photo's own, and 🎲 to paint it again.
 - **Wray effect**: repaints the photo as a thick, wild oil painting: slabs of paint dragged with a palette knife, showers of little coloured dabs and long looping ropes of yellow, blue, red and black paint. Sliders for how wild, how many lines and how many dabs, painting colours or the photo's own, and 🎲 to paint it again.

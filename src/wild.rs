@@ -1094,7 +1094,7 @@ pub fn step_drips(drips: &mut Vec<Drip>, layer: &mut RgbaImage, gravity: (f32, f
         if dist < 0.01 {
             continue;
         }
-        // Bigger drops run further; even small ones reach a long way down (the Ebsen effect).
+        // Bigger drops run further; even small ones reach a long way down (the Ibsen effect).
         d.paint -= dist / (size * (1.0 + d.radius / size * 15.0));
         if d.paint > 0.55 && ((time * 7.0 + d.wobble).sin() > 0.995) {
             let mut child = d.clone();
